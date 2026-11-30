@@ -95,17 +95,31 @@ def collect(base):
             counts = collections.Counter(); grades = []; passes = 0; recorded = 0
             for task in tasks:
                 path = generations.get(task['id'])
-                generation = read(path) if path else {}
-                recorded += bool(generation)
+                recorded += path is not None
                 score = scores.get(task['id'], {})
-                status = verdict(task, generation, score, folder / task['id'])
+                if path is None:
+                    status = 'generation_pending'
+                elif not score:
+                    # A durable result file exists. Its business outcome is still
+                    # unverified; do not read every large answer each page refresh.
+                    status = 'result_pending'
+                elif (score.get('source_sha256') != task['source_sha256'] or
+                      score.get('instruction') != task['instruction'] or
+                      score.get('case_id') != task['id'] or
+                      score.get('judge_protocol') != PROTOCOL):
+                    status = 'identity_pending'
+                elif score.get('status') == 'judged':
+                    # The immutable score records the already checked input.
+                    status = 'judged'
+                else:
+                    status = verdict(task, read(path), score, folder / task['id'])
                 counts[status] += 1
                 if status == 'judged':
                     grades.append(score['mean_score']); passes += score.get('image_pass') is True
             completed = counts['judged'] + counts['method_failure']
             return model, {'attempted': recorded, 'recorded': recorded,
                 **{key: counts[key] for key in ['judged', 'method_failure', 'generation_pending',
-                   'service_pending', 'execution_pending', 'score_pending', 'identity_pending']},
+                   'service_pending', 'execution_pending', 'score_pending', 'identity_pending', 'result_pending']},
                 'method_failures': counts['method_failure'], 'completed': completed,
                 'image_pass': passes, 'mean_score_on_judged': sum(grades) / len(grades) if grades else None,
                 'overall_pass_rate': passes / len(tasks) if completed == len(tasks) else None,

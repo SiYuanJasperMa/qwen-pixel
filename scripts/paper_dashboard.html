@@ -31,7 +31,7 @@ function renderSelectedBenchmark(){
  const target=s?.scheduled_full_cases||prep.scheduled_full_cases,count=s?.prepared_cases||prep.prepared_cases||0;
  $('selected-benchmark-status').textContent='已准备 '+fmt(count)+' / '+(target?fmt(target):'待核验')+' 题 · '+(data.official_suite_results?.judge_protocol||'评分协议待核验')+' · 官方指标待补齐';
  $('model-table').innerHTML=data.models.map(m=>{const r=s?.models?.[m.name];if(!r)return '<tr><td>'+esc(m.name)+'</td><td>尚无结果</td><td>—</td><td>—</td><td>—</td></tr>';
- const pending=['generation_pending','service_pending','execution_pending','score_pending','identity_pending'].map((k,i)=>r[k]?['待生成','服务待核查','执行待核查','待评分','输入待核查'][i]+' '+fmt(r[k]):'').filter(Boolean).join(' · ');
+ const pending=['generation_pending','service_pending','execution_pending','score_pending','identity_pending','result_pending'].map((k,i)=>r[k]?['待生成','服务待核查','执行待核查','待评分','输入待核查','结果待核查'][i]+' '+fmt(r[k]):'').filter(Boolean).join(' · ');
  const rate=r.overall_pass_rate==null?'待完整评分':(100*r.overall_pass_rate).toFixed(1)+'%';
  return '<tr><td><strong>'+esc(m.name)+'</strong></td><td>'+fmt(r.recorded??r.attempted)+' / '+fmt(target)+(pending?'<br><span class=muted>'+esc(pending)+'</span>':'')+'</td><td>'+fmt(r.judged)+'<br><span class=muted>完成响应中的程序失败 '+fmt(r.method_failures)+'</span></td><td>'+(r.mean_score_on_judged==null?'—':r.mean_score_on_judged.toFixed(2))+'</td><td>'+fmt(r.image_pass)+' / '+fmt(target)+'<br><span class=muted>'+rate+'</span></td></tr>';
  }).join('');

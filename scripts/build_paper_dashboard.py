@@ -11,7 +11,9 @@ from pathlib import Path
 from PIL import Image, ImageOps
 import importlib
 import collect_dashboard_experiments as experiment_module
-from collect_formal_progress import collect as collect_formal_progress
+import collect_formal_progress as formal_module
+importlib.reload(formal_module)
+collect_formal_progress = formal_module.collect
 importlib.reload(experiment_module)
 collect_experiments = experiment_module.collect
 render_experiments = experiment_module.render
