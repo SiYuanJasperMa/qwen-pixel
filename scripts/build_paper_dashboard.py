@@ -159,6 +159,17 @@ def build():
                 'means': {key: sum(r['metrics'][key] for r in valid) / len(valid) if valid else None
                           for key in ['clip_im', 'dino', 'clip_out', 'clip_dir', 'l1']}}
     state['emu_paper_metrics'] = emu_public
+    emu_statistics = read(BASE / 'runs/emu_paper_metric_statistics_v1.json')
+    if (emu_statistics.get('protocol') == emu.get('protocol') and
+            emu_statistics.get('tasks_sha256') == emu.get('tasks_sha256')):
+        for model, entry in emu_public['models'].items():
+            stats = emu_statistics.get('models', {}).get(model, {})
+            if (stats.get('complete_for_official_metrics') and entry['computed'] == 3589 and
+                    all(abs(entry['means'][key] - stats['means'][key]) < 1e-9
+                        for key in ['clip_im', 'dino', 'clip_out', 'clip_dir', 'l1'])):
+                entry['ci95'] = stats['ci95']
+                entry['source_families'] = stats['source_families']
+        emu_public['bootstrap'] = emu_statistics.get('bootstrap')
     grouping = read(BASE / 'training_assets/emu_metric_text_v1/source_groups_manifest.json')
     if grouping.get('status') == 'passed':
         state['emu_source_groups'] = {key: grouping[key] for key in
