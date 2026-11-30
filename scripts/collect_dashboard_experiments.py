@@ -195,6 +195,10 @@ def collect():
     launch=read(base/'runs'/training_run/'launch.json')
     core['long_sft']={'phase':launch.get('phase','not_started'),'training_rows':launch.get('training_rows'),
                       'planned_epochs':launch.get('planned_epochs'),'latest':{k:new_metrics[-1].get(k)for k in ['step','loss','supervised_tokens','dataset_passes','unique_sample_ids']}if new_metrics else{}}
+    core['long_sft']['run_name'] = training_run
+    core['long_sft']['curve'] = [[new_metrics[i]['supervised_tokens'],
+        sum(r['loss'] for r in new_metrics[max(0, i-29):i+1]) / len(new_metrics[max(0, i-29):i+1])]
+        for i in sorted(set([*range(0, len(new_metrics), 10), len(new_metrics)-1])) if i >= 0]
     return {'checked': dt.datetime.now(dt.timezone.utc).isoformat(), 'sft': sft, 'ratios': ratios,
             'rl_runs': rl_runs, 'deterministic': deterministic, 'legacy_rl': legacy, 'rgb': rgb,
             'core': core,
@@ -278,9 +282,13 @@ def render(evidence):
     manifest = core['validation']
     prep = '已冻结：100 MagicBrush dev + 100 Emu Edit validation' if manifest else '官方验证数据准备中；评测等待冻结清单'
     out = ['<section id="training"><div class="section-head"><h2>SFT：loss 与编辑效果的趋势</h2><p>训练曝光量 → checkpoint → 同一验证集效果</p></div>']
-    out.append('<div class="grid2"><article class="panel"><h3>已有混合数据训练 loss</h3>')
-    out.append(curve_svg([evidence['sft'][1], evidence['sft'][3]]))
-    out.append('<p class="small muted">真实记录，30 步滑动平均。历史 8M 回答 token 预算不等于一个 epoch。</p></article><article class="panel"><h3>Checkpoint 编辑效果</h3><p class="note">新的学习曲线以 EditVal-200 为统一验证集，在 0.25 / 0.5 / 1 / 2 轮实际数据曝光附近测量；GPT-6.1-Sol 与 Qwen-Image 使用同一任务清单作 reference。</p>')
+    out.append('<div class="grid2"><article class="panel"><h3>当前完整数据：训练 loss</h3>')
+    long = core['long_sft']
+    if long.get('curve'):
+        out.append(curve_svg([{'id':long['run_name'],'name':'完整合格数据 · seed 42','curve':long['curve']}]))
+    else:
+        out.append('<p class="muted">等待首个真实 optimizer step；历史曲线在归档中。</p>')
+    out.append('<p class="small muted">横轴为实际 assistant tokens，纵轴为最近 30 步平均 loss。计划完整两轮；编辑质量由相同验证集测量，初期 loss 不能单独证明效果改善。</p></article><article class="panel"><h3>Checkpoint 编辑效果</h3><p class="note">新的学习曲线以 EditVal-200 为统一验证集，在 0.25 / 0.5 / 1 / 2 轮实际数据曝光附近测量；GPT-6.1-Sol 与 Qwen-Image 使用同一任务清单作 reference。</p>')
     points = core['checkpoint_quality']
     if points:
         out.append('<table><tr><th>Checkpoint</th><th>已评分</th><th>严格通过</th></tr>')
@@ -294,12 +302,7 @@ def render(evidence):
     out.append(f'<p class="note">长 SFT 数据准备：{esc(state)}；当前审查输入 {progress.get("input_rows","待核验")} 行。逐行检查测试隔离、模型预算与确定性复跑，冻结前不计为已训练。原始库存完整保留。</p>')
     long=core['long_sft']
     out.append(f'<p class="small muted">长训练阶段：{esc(long["phase"])}；实际训练 step：{long["latest"].get("step","尚未开始")}。检查点评测使用独立 GPU，图像统一在 CPU 侧评分。</p>')
-    out.append('<div class="scroll" style="margin-top:18px"><table><thead><tr><th>历史混合 SFT</th><th>优化样本次数 / 原数据行数</th><th>名义数据曝光</th><th>前 100 步 / 最后 100 步平均 loss</th></tr></thead><tbody>')
-    for row in [evidence['sft'][1], evidence['sft'][3]]:
-        a, b = row['previous100_loss'], row['last100_loss']
-        tail = f'{a:.4f} → {b:.4f}' if a is not None and b is not None else '未知'
-        out.append(f'<tr><td>{esc(row["name"])}</td><td>{row["nominal_sample_occurrences"]:,} / {row["dataset_rows"]:,}</td><td>{row["nominal_passes"]:.3f} 轮</td><td>{tail}</td></tr>')
-    out.append('</tbody></table></div><p class="small muted">名义曝光按 optimizer steps × accumulation / 原始行数计算；历史缺少完整样本覆盖记录，不能当作精确唯一覆盖。后续使用全部通过最终筛选的数据，显式记录样本 ID、跳过项和数据轮次。</p></section>')
+    out.append('</section>')
     out.append(f'<section id="editval"><div class="section-head"><h2>EditVal-200：学生距离 baseline 多远？</h2><p>{prep}</p></div><div class="scroll"><table><thead><tr><th>模型</th><th>已记录 / 200</th><th>已评分</th><th>严格通过</th><th>完整集通过率</th></tr></thead><tbody>')
     for item in core['references']:
         s = item['summary']; rate = s.get('overall_pass_rate')
