@@ -144,6 +144,21 @@ def build():
                 'mean_oracle':sum(r['oracle_clip_t'] for r in valid)/len(valid) if valid else None,
                 'empty_caption_cases_computed':sum(r['empty_original_caption'] for r in valid)}
     state['magicbrush_clip_t_metrics'] = clip_text_public
+    emu_root = BASE / 'runs/emu_paper_metrics_v1'
+    emu = read(emu_root / 'summary.json') or read(emu_root / 'identity.json')
+    emu_public = {key: emu[key] for key in ['protocol', 'benchmark', 'scheduled', 'comparison_scope'] if key in emu}
+    emu_public['models'] = {}
+    if emu.get('protocol') == 'emu_paper_definitions_clip_b32_dino_s16_v1':
+        for model in MODELS:
+            results = [read(p) for p in (emu_root / model).glob('*.json')]
+            valid = [r for r in results if r.get('status') == 'computed']
+            emu_public['models'][model] = {'scheduled': 3589, 'computed': len(valid),
+                'output_unavailable': sum(r.get('status') == 'output_unavailable' for r in results),
+                'metric_pending': sum(r.get('status') == 'metric_pending' for r in results),
+                'metric_unrecorded': 3589 - len(results),
+                'means': {key: sum(r['metrics'][key] for r in valid) / len(valid) if valid else None
+                          for key in ['clip_im', 'dino', 'clip_out', 'clip_dir', 'l1']}}
+    state['emu_paper_metrics'] = emu_public
     metric_assets = read(BASE / 'training_assets/metric_models/verified_manifest.json')
     state['official_metric_assets'] = {key: metric_assets[key] for key in ['status','updated','total_bytes'] if key in metric_assets}
     state['experiments'] = collect_experiments()
