@@ -118,6 +118,7 @@ def build():
     if frozen_training.get('final_frozen') and frozen_training.get('all_tests_protected'):
         state['production']['final_qualified'] = frozen_training.get('fresh_qualified_rows', 0)
         state['frozen_training_rows'] = frozen_training.get('training_rows')
+        state['training_final_frozen'] = True
     learned_root = BASE / 'runs/magicbrush_learned_scores_v1'
     learned = read(learned_root / 'summary.json') or read(learned_root / 'identity.json')
     learned_public = {key: learned[key] for key in ['protocol','benchmark','scheduled','clip_t'] if key in learned}
@@ -186,6 +187,10 @@ def build():
     state['native_pixel_metrics'] = {key: native_pixels[key] for key in
         ['updated', 'protocol', 'benchmark', 'scheduled', 'models', 'learned_metrics', 'comparison_scope']
         if key in native_pixels}
+    pie_learned = read(BASE / 'runs/pie_learned_metrics_v1/summary.json')
+    state['pie_learned_metrics'] = {key: pie_learned[key] for key in
+        ['updated', 'protocol', 'benchmark', 'scheduled', 'results', 'comparison_scope', 'caption_policy']
+        if key in pie_learned}
     magic_pixels = read(BASE / 'runs/magicbrush_pixel_metrics_v1/summary.json')
     state['magicbrush_pixel_metrics'] = {key: magic_pixels[key] for key in
         ['updated', 'protocol', 'benchmark', 'scheduled', 'models', 'setting', 'learned_metrics']
