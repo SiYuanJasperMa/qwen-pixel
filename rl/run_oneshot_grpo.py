@@ -75,6 +75,7 @@ def main():
     p.add_argument('--decode-policy', choices=['legacy','deterministic'], default='legacy')
     p.add_argument('--save-at-updates', default='', help='Comma-separated actual optimizer updates to checkpoint, e.g. 10,25,50.')
     p.add_argument('--checkpoint-hook', default=None, help='Optional checkpoint evaluator accepting --checkpoint and --step.')
+    p.add_argument('--critic-dir', default=None, help='Shared queue for the verified image critic; API credentials remain on the host.')
     args = p.parse_args()
     save_updates = {int(value) for value in args.save_at_updates.split(',') if value.strip()}
     if any(value <= 0 or value > args.updates for value in save_updates):
@@ -105,7 +106,7 @@ def main():
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
     params = [v for v in model.parameters() if v.requires_grad]
     optimizer = torch.optim.AdamW(params, lr=args.lr, weight_decay=0)
-    client = make_client()
+    client = None if args.critic_dir else make_client()
     records, updates = [], 0
     eos = processor.tokenizer.convert_tokens_to_ids('<|im_end|>')
     for group in range(args.max_groups):
@@ -140,8 +141,12 @@ def main():
                 blocked,reason=looks_hardcoded(code)
                 execution = {'status':'rejected','output':None,'error':reason} if blocked else run_code(code, image_path(row), folder / 'edited.png')
                 if execution['status'] == 'passed':
-                    judgment = judge_edit(client, image_path(row), execution['output'],
-                                          task['instruction'],strict_extent=True)
+                    if args.critic_dir:
+                        from pixel.outcome_critic import queued_judge
+                        judgment=queued_judge(args.critic_dir,image_path(row),execution['output'],task['instruction'])
+                    else:
+                        judgment = judge_edit(client, image_path(row), execution['output'],
+                                              task['instruction'],strict_extent=True)
             except Exception as exc:
                 record['error'] = type(exc).__name__ + ': ' + str(exc)[:250]
             reward = 0.
