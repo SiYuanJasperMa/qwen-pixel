@@ -188,8 +188,20 @@ def build():
         ['updated', 'protocol', 'benchmark', 'scheduled', 'models', 'learned_metrics', 'comparison_scope']
         if key in native_pixels}
     pie_learned = read(BASE / 'runs/pie_learned_metrics_v1/summary.json')
+    pie_statistics = read(BASE / 'runs/pie_metric_statistics_v1.json')
+    if (pie_statistics.get('status') == 'passed' and
+            pie_statistics.get('protocol') == pie_learned.get('protocol') and
+            pie_statistics.get('tasks_sha256') == pie_learned.get('tasks_sha256')):
+        for model, entry in pie_learned.get('results', {}).items():
+            stats = pie_statistics.get('models', {}).get(model, {})
+            if (stats.get('complete_for_official_metrics') and entry.get('computed') == 700 and
+                    all(abs(value - stats['means'][key]) < 1e-9
+                        for key, value in entry['means'].items() if value is not None)):
+                entry['ci95'] = {key: stats['ci95'][key] for key in entry['means']}
+        pie_learned['source_groups'] = pie_statistics['source_groups']
+        pie_learned['bootstrap'] = pie_statistics['bootstrap']
     state['pie_learned_metrics'] = {key: pie_learned[key] for key in
-        ['updated', 'protocol', 'benchmark', 'scheduled', 'results', 'comparison_scope', 'caption_policy']
+        ['updated', 'protocol', 'benchmark', 'scheduled', 'results', 'comparison_scope', 'caption_policy', 'source_groups', 'bootstrap']
         if key in pie_learned}
     magic_pixels = read(BASE / 'runs/magicbrush_pixel_metrics_v1/summary.json')
     state['magicbrush_pixel_metrics'] = {key: magic_pixels[key] for key in
