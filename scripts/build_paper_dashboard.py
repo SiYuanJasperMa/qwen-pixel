@@ -120,6 +120,10 @@ def build():
     state['native_pixel_metrics'] = {key: native_pixels[key] for key in
         ['updated', 'protocol', 'benchmark', 'scheduled', 'models', 'learned_metrics', 'comparison_scope']
         if key in native_pixels}
+    magic_pixels = read(BASE / 'runs/magicbrush_pixel_metrics_v1/summary.json')
+    state['magicbrush_pixel_metrics'] = {key: magic_pixels[key] for key in
+        ['updated', 'protocol', 'benchmark', 'scheduled', 'models', 'setting', 'learned_metrics']
+        if key in magic_pixels}
     streaming = BASE / 'runs/official_teacher_benchmarks/summary_streaming.json'
     state['official_suite_results'] = read(streaming if streaming.exists() else BASE / 'runs/official_teacher_benchmarks/summary.json')
     glm_recovery = read(BASE / 'runs/official_teacher_benchmarks/glm_recovery_summary.json')
