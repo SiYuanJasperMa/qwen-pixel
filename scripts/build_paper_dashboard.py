@@ -11,6 +11,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 import importlib
 import collect_dashboard_experiments as experiment_module
+from collect_formal_progress import collect as collect_formal_progress
 importlib.reload(experiment_module)
 collect_experiments = experiment_module.collect
 render_experiments = experiment_module.render
@@ -125,6 +126,11 @@ def build():
         entry = state['official_suite_results'].get('suites', {}).get(suite)
         if entry is not None:
             entry['models'].update(values['models'])
+    # The old summaries use a different judge and may lag long batches. The
+    # current table reads v3 per-case evidence for all five suites exclusively.
+    formal = collect_formal_progress(BASE)
+    if formal.get('suites'):
+        state['official_suite_results'] = formal
     state['official_preparation'] = {suite: read(BASE / 'inputs' / (suite + '_test') / 'manifest.json')
                                      for suite in ['magicbrush', 'emu_edit', 'gedit', 'pie_bench']}
     live_launches = read(BASE / 'inputs/imgedit_recovery_20261130/gpu_launches.json', [])
@@ -188,8 +194,16 @@ def build():
         state['models'].append({'name': model, 'attempted': recorded,
                                 'judged': item.get('judged', 0), 'pass': item.get('image_pass', 0),
                                 'mean': item.get('mean_score_on_judged'), 'scheduled': 737})
+    if formal.get('suites'):
+        current = formal['suites']['imgedit']['models']
+        state['models'] = [{'name': model, 'attempted': current[model]['recorded'],
+                            'judged': current[model]['judged'], 'pass': current[model]['image_pass'],
+                            'mean': current[model]['mean_score_on_judged'], 'scheduled': 737}
+                           for model in MODELS]
     state['evaluation_updated'] = max((BASE / 'runs/teacher_imgedit_v4/summary.json').stat().st_mtime,
                                       (BASE / 'runs/image_scores/summary.json').stat().st_mtime)
+    if formal.get('suites'):
+        state['evaluation_updated'] = formal['updated']
     registry = read(BASE / 'five_suite_registry.json')
     state['suites'] = [{'name': s['name'], 'scope': s.get('split', s.get('setting', '官方 evaluation')),
                         'cases': s.get('metadata_turns', s.get('metadata_cases', s.get('verified_cases', s.get('expected_cases_from_paper')))),
@@ -207,6 +221,9 @@ def build():
     state['gpu'] = {'checked': previous.get('checked_utc'),
                     'stopped': sum(isinstance(v, dict) and v.get('status') == 'stopped' for v in previous.get('GPU_jobs', {}).values()),
                     'fresh_query': False}
+    current_gpu = read(BASE / 'runs/current_gpu_evidence.json')
+    if current_gpu:
+        state['gpu'] = current_gpu
     rl = read(ROOT / 'outputs/rl_smoke_en_seed126_20261125/train/summary.json')
     ev = read(ROOT / 'outputs/rl_smoke_en_seed126_20261125/eval/summary.json')
     state['rl'] = {'date': '2026-11-25', 'updates': rl.get('optimizer_updates'),
@@ -234,7 +251,9 @@ def build():
                 case['outputs'][model] = {'status': '尚无结果'}
                 continue
             image = output_path(result)
-            grade = result if model not in folders else read(BASE / 'runs/image_scores' / model / f'{task["id"]}.json')
+            grade = (read(BASE / 'runs/paper_formal_scores_v3/imgedit' / model / f'{task["id"]}.json')
+                     if formal.get('suites') else result if model not in folders
+                     else read(BASE / 'runs/image_scores' / model / f'{task["id"]}.json'))
             case['outputs'][model] = {'status': result.get('status', 'unknown'),
                                        'image': thumbnail(image) if image else None,
                                        'mean': grade.get('mean_score'), 'scores': grade.get('scores', {})}
