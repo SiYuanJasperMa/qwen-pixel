@@ -61,3 +61,9 @@
 最新：两图、low reasoning的GPT-5.6-Sol judge canary v3已经通过（no_op拒绝，480→500原生输出已评分），统一补分`editval_paper_scoring_v3`已经开始，结果在`paper_scores_v3`，同一协议不能混旧Gpt55成绩。当前这个scorer实例在修改失败计数代码之前加载，仍把无输出项记录为output_unavailable；需在保留所有完成分数并处理inflight后恢复到最新版本，或独立核验完成响应的解析/执行失败以形成完整200题分母，不能让真实method failure永远变成待评分，也不能将无完成响应的4055/服务故障当模型失败。先检查identity.json里的script hash与当前文件，改变协议/模型时另开版本。
 
 数据审核v1为增加并行与保留错误证据而主动停止（-15），旧完整行和eligible行均保留。当前为`sft_curve_data_audit_v2.json`，16workers、--resume、每线程独立processor；冻结输入仍是23789行，已审查行保持原id/index。失败的同代码执行最多重试一次，成功的两个RGB结果必须逐字节一致，未生成新的teacher回答。一条v1执行失败经直接复跑成功，原因尚未确认；不能把所有该类条目直接判坏标签。v2记录实际execution_failures，待查看。审核完成前仍不启动长SFT。
+
+最新reference已闭合：GPT61为44/200=22.0%，197张有效图像已评分、3个有完整响应证据的代码错误失败；唯一无完整回答的InvalidChunkLength传输缺项经同payload恢复，原错误保留且未重生成其他答案。Qwen-Image为137/200=68.5%。使用`paper_scores_v3/reconciled_summary.json`，不要让旧scorer的output_unavailable字段把代码错误永久当未评分。
+
+`reconcile_editval_scores.py`独立依据已有完成响应/执行证据关闭分母，服务未答、资源错误保持pending，不虚构图像质量分。当前回执`editval_score_reconciliation_v1.json`；checkpoint新模型的分数读`paper_checkpoint_scores_v3`。后续还需调查原生Qwen的execution_pending，不能把未核实执行故障归为模型语义错误。
+
+自动长SFT入口`start_core_sft.py`已实现数据冻结/hash、固定代码commit和空闲GPU门禁；目标GPU4，checkpoint GPU5。两轮planned horizon=N行对应N optimizer steps（accum2），checkpoint精确ceil(N/8),ceil(N/4),ceil(N/2),N。hook为`eval_core_checkpoint.py`，在独立卡输出完整EditVal-200，generation-only避免旧Azure judge阻塞推理；CPU侧统一judge另进程。当前需固定新代码commit、创建detached工作树、提交这条等待冻结入口；没有真实train step前仍不能说训练开始。

@@ -53,3 +53,7 @@ EditVal-200 已冻结，task SHA-256 为`a03c2a5ab4eb8b7adf5c296ddc2bd81c6214dc3
 SFT trainer新增显式`--save-at-steps`，并记录累计优化样本次数、数据曝光与唯一sample IDs，完整恢复时从逐step日志重建覆盖；trainer源文件hash绑定continuation identity。训练仍待数据冻结，当前只有原生/旧adapter验证推理开始，长SFT与正式50步RL未启动。
 
 两图low reasoning的GPT-5.6-Sol judge在真实canary中拒绝no-op且完成尺寸差异评分，已开始EditVal独立v3补分。该版本统一judge并保留原生图像，先完成200题的实测；仍需官方指标和盲评复核支撑最终论文质量结论。SFT审核已由4workers恢复为16workers，每线程独立processor，保留已完成工作和完整行备份；失败执行只对同一程序作一次重试，不在成功图像中挑选。最终两次成功RGB必须完全一致。
+
+EditVal reference已闭合：GPT-6.1-Sol source-only程序为44/200=22.0%，Qwen-Image为137/200=68.5%。前三个缺项是有完成响应证据的语法/库调用错误，按协议失败；唯一传输缺项仅恢复未收到的完整答案，其他答案未修复。这是自建四维judge下的结果，不是官方benchmark分数；不能据此宣称程序teacher达到专用编辑模型整体水平。后续重点仍为训练是否改善、接近source-only teacher，以及各编辑类别的实测差距。
+
+长SFT自动入口等待完整审核manifest，校验数据hash与固定commit后才用独立GPU4启动；checkpoint hook在GPU5生成完整EditVal-200，统一图像评分在CPU/API进程完成。没有数据冻结和实际train step证据时只报告等待，不把已提交入口称已训练。已验证未冻结/被更改数据均不会启动trainer。

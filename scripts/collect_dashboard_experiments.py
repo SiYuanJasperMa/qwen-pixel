@@ -27,6 +27,10 @@ def lines(path):
     return result
 
 
+def public_lifecycle(value):
+    return {k:value[k]for k in ['status','started_at','ended_at','exit_code']if k in value}
+
+
 def evaluation(summary):
     if not summary:
         return None
@@ -128,7 +132,7 @@ def collect():
     editval = ROOT / 'benchmarks/five_suite_20261128/inputs/editval200_v1'
     runs = ROOT / 'benchmarks/five_suite_20261128/runs/editval200_v1'
     core = {'validation': read(editval / 'manifest.json'),
-            'preparation': read(ROOT / 'benchmarks/five_suite_20261128/runs/editval200_preparation_v3.json') or read(ROOT / 'benchmarks/five_suite_20261128/runs/editval200_preparation_v1.json'),
+            'preparation': public_lifecycle(read(ROOT / 'benchmarks/five_suite_20261128/runs/editval200_preparation_v3.json') or read(ROOT / 'benchmarks/five_suite_20261128/runs/editval200_preparation_v1.json')),
             'references': [{'name': name, 'summary': read(runs / name / 'summary.json'),
                             'ready': bool(read(runs / name / 'model_ready.json'))} for name in
                            ['GPT-6.1-Sol', 'Qwen-Image-2.1', 'Qwen3.8-27B', 'Qwen3.5-9B', 'Qwen-Pixel-SFT-27B']],
@@ -137,14 +141,34 @@ def collect():
     base=ROOT/'benchmarks/five_suite_20261128'
     audit_v2=base/'runs/sft_curve_data_audit_v2.json'
     audit_log=lines(base/('runs/sft_curve_data_audit_v2.log'if audit_v2.exists()else'runs/sft_curve_data_audit_v1.log'))
-    core['training_data_audit']={'lifecycle':read(audit_v2)or read(base/'runs/sft_curve_data_audit_v1.json'),
+    core['training_data_audit']={'lifecycle':public_lifecycle(read(audit_v2)or read(base/'runs/sft_curve_data_audit_v1.json')),
                                  'progress':read(base/'sft_curve_data_v1/status.json')or(audit_log[-1]if audit_log else{})}
+    progress=core['training_data_audit']['progress']
+    safe_keys=['state','phase','input_rows','full_test_protection','full_test_coverage','elapsed_seconds','training_rows','final_frozen','training_started','workers']
+    core['training_data_audit']['progress']={k:progress[k]for k in safe_keys if k in progress}
+    core['training_data_audit']['progress']['counts']={k:v for k,v in progress.get('counts',{}).items()if k in ['eligible_pending_full_test_protection','excluded']}
     core['judge_repair']={'modelhub_retired_errors_observed':True,
                          'native_dimension_mismatch_observed':True,
-                         'canary':read(base/'runs/paper_judge_two_image_canary_v3.json'),
+                         'canary':public_lifecycle(read(base/'runs/paper_judge_two_image_canary_v3.json')),
                          'canary_passed':read(base/'runs/paper_judge_two_image_canary_v3/passed.json'),
-                         'scorer':read(base/'runs/editval_paper_scoring_v3.json')}
-    fresh_scores=read(base/'runs/paper_scores_v3/summary.json')
+                         'scorer':public_lifecycle(read(base/'runs/editval_paper_scoring_v3.json'))}
+    reconciled=read(base/'runs/paper_scores_v3/reconciled_summary.json')
+    fresh_scores=reconciled or read(base/'runs/paper_scores_v3/summary.json')
+    if fresh_scores and not reconciled:
+        # The scorer may be inside a long batch. Read completed per-case files
+        # so the page reflects real arrivals before that batch finishes.
+        latest=fresh_scores.setdefault('suites',{}).setdefault('editval',{}).setdefault('models',{})
+        for item in core['references']:
+            completed=[read(p)for p in (base/'runs/paper_scores_v3/editval'/item['name']).glob('*.json')]
+            graded=[r for r in completed if r.get('status')=='judged']
+            failed=sum(r.get('status')=='method_failure'for r in completed)
+            passed=sum(r.get('image_pass')is True for r in graded)
+            latest[item['name']]={'recorded':len(completed),'judged':len(graded),'image_pass':passed,
+                'method_failures':failed,'score_pending':sum(r.get('status')=='score_pending'for r in completed),
+                'output_unavailable':sum(r.get('status')=='output_unavailable'for r in completed),
+                'mean_score_on_judged':sum(r['mean_score']for r in graded)/len(graded)if graded else None,
+                'overall_pass_rate':passed/200 if len(graded)+failed==200 else None,
+                'final_comparison_ready':len(graded)+failed==200}
     core['new_judge_scores']=fresh_scores
     if fresh_scores:
         for item in core['references']:
@@ -152,6 +176,17 @@ def collect():
             if score:
                 item['summary']=score
                 item['summary']['judge_protocol']=fresh_scores.get('judge_protocol')
+    if reconciled:
+        quality=[]
+        for name,score in reconciled.get('suites',{}).get('editval',{}).get('models',{}).items():
+            if not name.startswith('SFT-'):continue
+            source=read(base/'runs/editval200_v1'/name/'checkpoint_source.json')
+            quality.append({'name':name,**score,**{k:source.get(k)for k in ['step','dataset_passes','training_rows','training_data_sha256']}})
+        core['checkpoint_quality']=sorted(quality,key=lambda row:row.get('step') or 0)
+    new_metrics=lines(base/'runs/core_sft_full_v1/train/metrics.jsonl')
+    launch=read(base/'runs/core_sft_full_v1/launch.json')
+    core['long_sft']={'phase':launch.get('phase','not_started'),'training_rows':launch.get('training_rows'),
+                      'planned_epochs':launch.get('planned_epochs'),'latest':{k:new_metrics[-1].get(k)for k in ['step','loss','supervised_tokens','dataset_passes','unique_sample_ids']}if new_metrics else{}}
     return {'checked': dt.datetime.now(dt.timezone.utc).isoformat(), 'sft': sft, 'ratios': ratios,
             'rl_runs': rl_runs, 'deterministic': deterministic, 'legacy_rl': legacy, 'rgb': rgb,
             'core': core,
@@ -249,6 +284,8 @@ def render(evidence):
     out.append('</article></div>')
     audit=core['training_data_audit'];progress=audit['progress'];state=audit['lifecycle'].get('status','未启动')
     out.append(f'<p class="note">长 SFT 数据准备：{esc(state)}；当前审查输入 {progress.get("input_rows","待核验")} 行。逐行检查测试隔离、模型预算与确定性复跑，冻结前不计为已训练。原始库存完整保留。</p>')
+    long=core['long_sft']
+    out.append(f'<p class="small muted">长训练阶段：{esc(long["phase"])}；实际训练 step：{long["latest"].get("step","尚未开始")}。检查点评测使用独立 GPU，图像统一在 CPU 侧评分。</p>')
     out.append('<div class="scroll" style="margin-top:18px"><table><thead><tr><th>历史混合 SFT</th><th>优化样本次数 / 原数据行数</th><th>名义数据曝光</th><th>前 100 步 / 最后 100 步平均 loss</th></tr></thead><tbody>')
     for row in [evidence['sft'][1], evidence['sft'][3]]:
         a, b = row['previous100_loss'], row['last100_loss']

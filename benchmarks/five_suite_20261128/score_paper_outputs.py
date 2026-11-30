@@ -27,7 +27,7 @@ def write(path,value):
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--judge-model',required=True);p.add_argument('--canary-dir',type=Path,required=True)
-    p.add_argument('--scope',choices=['editval','formal'],default='editval');p.add_argument('--workers',type=int,default=16)
+    p.add_argument('--scope',choices=['editval','formal','checkpoints'],default='editval');p.add_argument('--workers',type=int,default=16)
     p.add_argument('--out',type=Path,required=True);args=p.parse_args()
     deadline=time.time()+7200
     while not(args.canary_dir/'passed.json').exists():
@@ -71,7 +71,9 @@ def main():
         write(destination,row)
         print(json.dumps({'scope':suite,'model':model,'case':task['id'],'status':row['status'],'pass':row.get('image_pass')}),flush=True)
     while True:
-        suites=['editval'] if args.scope=='editval' else ['magicbrush','emu_edit','gedit','pie_bench','imgedit']
+        suites=['editval'] if args.scope in('editval','checkpoints') else ['magicbrush','emu_edit','gedit','pie_bench','imgedit']
+        if args.scope=='checkpoints':
+            models=sorted(p.name for p in (BASE/'runs/editval200_v1').glob('SFT-*')if p.is_dir())
         pending=[];summary={'updated':time.time(),**identity,'suites':{}}
         for suite in suites:
             source=BASE/('inputs/editval200_v1/tasks.jsonl' if suite=='editval' else 'inputs/imgedit_singleturn/tasks.jsonl' if suite=='imgedit' else f'inputs/{suite}_test/tasks.jsonl')

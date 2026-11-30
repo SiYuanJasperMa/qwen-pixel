@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 def configure():
-    root = Path(__file__).resolve().parent
+    root = Path(os.environ.get('QWEN_PIXEL_RUNTIME_ROOT', str(Path(__file__).resolve().parent)))
     site = root / 'runtime/site'
     sys.dont_write_bytecode = True
     sys.path[:] = [str(site)] + [p for p in sys.path if 'site-packages' not in p and p != str(site)]
