@@ -45,7 +45,8 @@ def main():
         if sha(source) != task['source_sha256']:
             raise ValueError('Frozen source changed')
         with Image.open(source) as image:
-            rgb = hashlib.sha256(image.convert('RGB').tobytes()).hexdigest()
+            image = image.convert('RGB')
+            rgb = hashlib.sha256(str(image.size).encode() + image.tobytes()).hexdigest()
         if rgb != annotations[task['id']]['source_rgb_sha256']:
             raise ValueError('Original source RGB annotation differs')
         groups[task['id']] = rgb
@@ -61,7 +62,7 @@ def main():
               'learned_identity_sha256': sha(learned / 'identity.json'),
               'pixel_identity_sha256': sha(pixels / 'identity.json'), 'scheduled': 700,
               'source_groups': len(group_names),
-              'grouping': 'exact original source RGB SHA256 verified against every frozen image; repeated RGB images stay together',
+              'grouping': 'SHA256(str(size)+RGB bytes), matching the frozen exporter and verified against every source; repeated RGB images stay together',
               'bootstrap': {'replicates': 2000, 'seed': 42, 'method': 'resample source groups, retain all cases and case-weighted mean; percentile 95% CI'},
               'models': {}}
     for model in args.models:
