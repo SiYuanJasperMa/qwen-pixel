@@ -119,7 +119,7 @@ def build():
     learned_public = {key: learned[key] for key in ['protocol','benchmark','scheduled','clip_t'] if key in learned}
     learned_public['models'] = {}
     if learned.get('protocol') == 'magicbrush_original_clip_i_dino_v1':
-        for model in ['Qwen-Image-2.1','GPT-6.1-Sol']:
+        for model in MODELS:
             results = [read(p) for p in (learned_root / model).glob('*.json')]
             valid = [r for r in results if r.get('status') == 'computed']
             learned_public['models'][model] = {'scheduled':1053,'computed':len(valid),

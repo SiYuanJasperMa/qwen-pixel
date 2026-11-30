@@ -155,6 +155,8 @@ def collect():
                          'canary_passed':read(base/'runs/paper_judge_two_image_canary_v3/passed.json'),
                          'scorer':public_lifecycle(read(base/'runs/editval_paper_scoring_v3.json'))}
     reconciled=read(base/'runs/paper_scores_v3/reconciled_summary.json')
+    live_snapshot=read(base/'runs/paper_scores_v3/live_snapshot_summary.json')
+    if live_snapshot.get('updated',0)>reconciled.get('updated',0):reconciled=live_snapshot
     fresh_scores=reconciled or read(base/'runs/paper_scores_v3/summary.json')
     if fresh_scores and not reconciled:
         # The scorer may be inside a long batch. Read completed per-case files
