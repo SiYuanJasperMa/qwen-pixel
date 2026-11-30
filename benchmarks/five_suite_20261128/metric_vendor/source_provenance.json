@@ -1,0 +1,41 @@
+{
+  "facebookresearch--dino_source": {
+    "repo": "facebookresearch/dino",
+    "commit": "7c446df5b9f45747937fb0d72314eb9f7b66930a",
+    "files": {
+      "dino_vision_transformer.py": {
+        "remote_path": "vision_transformer.py",
+        "sha256": "b1f998d5f49ab43666b9fc6d007c5f6540c3ead2e8645e144f74045f63ff44d7",
+        "bytes": 11150
+      },
+      "dino_LICENSE": {
+        "remote_path": "LICENSE",
+        "sha256": "50e6751797c50dedd75ef1b8a0d9e42f5f8472e9fbce91f34718e9f97b0c780a",
+        "bytes": 11324
+      }
+    }
+  },
+  "openai--CLIP_source": {
+    "repo": "openai/CLIP",
+    "commit": "d05afc436d78f1c48dc0dbf8e5980a9d471f35f6",
+    "files": {
+      "openai_clip_model.py": {
+        "remote_path": "clip/model.py",
+        "sha256": "9902cbe5ee90a1da2aa3e6f043e8a23dc1f8831193b963785c9af03d5c7bef2c",
+        "bytes": 17374
+      },
+      "openai_clip_LICENSE": {
+        "remote_path": "LICENSE",
+        "sha256": "987e63b32f6c89ff5160e429458a872ff048e6860b590a3912e938f9da8f14db",
+        "bytes": 1064
+      }
+    }
+  },
+  "adapter_note": "DINO initialization helper imported from torch.nn.init; inference equations unchanged; numeric checkpoint equivalence not yet verified",
+  "vendor_sha256": {
+    "dino_LICENSE": "50e6751797c50dedd75ef1b8a0d9e42f5f8472e9fbce91f34718e9f97b0c780a",
+    "dino_vision_transformer.py": "62c70be68ffad4a0ea913730095254f751f75cc3ecc79a9fcb0ee3ec31b370a0",
+    "openai_clip_LICENSE": "987e63b32f6c89ff5160e429458a872ff048e6860b590a3912e938f9da8f14db",
+    "openai_clip_model.py": "9902cbe5ee90a1da2aa3e6f043e8a23dc1f8831193b963785c9af03d5c7bef2c"
+  }
+}

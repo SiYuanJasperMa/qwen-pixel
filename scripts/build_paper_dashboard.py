@@ -114,6 +114,8 @@ def build():
              'teachers': {k: dict(v) for k, v in teachers.items()},
              'sources': {k: dict(v) for k, v in sources.items()}, 'history': history,
              'models': [], 'benchmark_cases': [], 'training_cases': []}
+    metric_assets = read(BASE / 'training_assets/metric_models/verified_manifest.json')
+    state['official_metric_assets'] = {key: metric_assets[key] for key in ['status','updated','total_bytes'] if key in metric_assets}
     state['experiments'] = collect_experiments()
     state['experiment_html'] = render_experiments(state['experiments'])
     native_pixels = read(BASE / 'runs/native_pixel_metrics_v1/summary.json')

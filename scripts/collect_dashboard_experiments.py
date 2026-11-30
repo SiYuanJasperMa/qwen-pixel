@@ -146,7 +146,7 @@ def collect():
     core['training_data_audit']={'lifecycle':public_lifecycle(read(active_audit)or read(base/'runs/sft_curve_data_audit_v1.json')),
                                  'progress':read(base/'sft_curve_data_v1/status.json')or(audit_log[-1]if audit_log else{})}
     progress=core['training_data_audit']['progress']
-    safe_keys=['state','phase','input_rows','full_test_protection','full_test_coverage','elapsed_seconds','training_rows','final_frozen','training_started','workers']
+    safe_keys=['state','phase','input_rows','full_test_protection','full_test_coverage','elapsed_seconds','training_rows','final_frozen','training_started','workers','audit_version','durable_completed_rows']
     core['training_data_audit']['progress']={k:progress[k]for k in safe_keys if k in progress}
     core['training_data_audit']['progress']['counts']={k:v for k,v in progress.get('counts',{}).items()if k in ['eligible_pending_full_test_protection','excluded']}
     core['judge_repair']={'modelhub_retired_errors_observed':True,
