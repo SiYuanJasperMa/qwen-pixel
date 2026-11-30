@@ -159,6 +159,10 @@ def build():
                 'means': {key: sum(r['metrics'][key] for r in valid) / len(valid) if valid else None
                           for key in ['clip_im', 'dino', 'clip_out', 'clip_dir', 'l1']}}
     state['emu_paper_metrics'] = emu_public
+    grouping = read(BASE / 'training_assets/emu_metric_text_v1/source_groups_manifest.json')
+    if grouping.get('status') == 'passed':
+        state['emu_source_groups'] = {key: grouping[key] for key in
+            ['cases', 'official_image_families', 'exact_source_byte_groups', 'policy']}
     metric_assets = read(BASE / 'training_assets/metric_models/verified_manifest.json')
     state['official_metric_assets'] = {key: metric_assets[key] for key in ['status','updated','total_bytes'] if key in metric_assets}
     state['experiments'] = collect_experiments()

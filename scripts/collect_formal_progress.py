@@ -87,6 +87,14 @@ def collect(base):
         entry = {'scheduled_full_cases': len(tasks), 'prepared_cases': len(tasks),
                  'source_groups': manifest.get('source_groups'),
                  'tasks_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'models': {}}
+        if suite == 'emu_edit':
+            group_root = base / 'training_assets/emu_metric_text_v1'
+            grouping = read(group_root / 'source_groups_manifest.json')
+            group_path = group_root / 'source_groups.jsonl'
+            if (grouping.get('status') == 'passed' and grouping.get('tasks_sha256') == entry['tasks_sha256']
+                    and group_path.exists() and hashlib.sha256(group_path.read_bytes()).hexdigest() == grouping['source_groups_sha256']):
+                entry['source_groups'] = grouping['official_image_families']
+                entry['source_groups_policy'] = grouping['policy']
         summary['suites'][suite] = entry
         def collect_model(model):
             folder = generation_root(base, suite, model)
