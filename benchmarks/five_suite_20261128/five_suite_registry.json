@@ -1,0 +1,118 @@
+{
+  "version": "five_main_suites_20261128",
+  "inference": "one source image + original English instruction; one completion per turn; no repair/best-of-K/target/mask",
+  "multi_turn": "separate table; generated output is next turn source, one completion each turn; no ground-truth reset",
+  "suites": [
+    {
+      "name": "MagicBrush",
+      "repo": "osunlp/MagicBrush",
+      "revision": "6c254560879df7851233ea0fd2ae2a62764d0ef2",
+      "split": "test",
+      "metadata_turns": 1053,
+      "metadata_sessions": 535,
+      "input_mask": false,
+      "status": "official_test_metadata_verified; assets_pending"
+    },
+    {
+      "name": "Emu Edit",
+      "repo": "facebook/emu_edit_test_set",
+      "revision": "b31936a0b6c267e87d373014034cd8fb44ced2fb",
+      "split": "test",
+      "metadata_cases": 3589,
+      "validation_reserved": true,
+      "status": "official_test_metadata_verified; assets_pending"
+    },
+    {
+      "name": "PIE-Bench++",
+      "repo": "UB-CVML-Group/PIE_Bench_pp",
+      "revision": "734a53b065f9e7140489558c5d0633b241c58b24",
+      "verified_cases": 700,
+      "multi_edit_cases": 535,
+      "split": "official benchmark release",
+      "instruction_adapter": "piepp_native_annotation_instruction_v1; original source/target captions + edit_action/aspect_mapping JSON",
+      "mask_usage": "evaluation only; original PIE and ++ shared source families protected from training",
+      "status": "all_ten_shards_checksum_verified; all_700_source_inputs_prepared"
+    },
+    {
+      "name": "GEdit-Bench",
+      "repo": "stepfun-ai/GEdit-Bench",
+      "revision": "50766778e2a737474c7e9bdf84cdce82c3ea3f4f",
+      "setting": "original release full English; not v2",
+      "status": "official_metadata_verified; actual English case count_pending"
+    },
+    {
+      "name": "ImgEdit-Bench",
+      "setting": "pinned full single-turn; dedicated multi-turn separate",
+      "revision": "f8de753484a2b6bd37f135fd20d308b66b09a523",
+      "verified_cases": 737,
+      "verified_source_groups": 167,
+      "status": "source_images_and_instructions_verified",
+      "input_manifest": "/mnt/bn/embodied-lf3/masiyuan/qwen_pixel/benchmarks/five_suite_20261128/inputs/imgedit_singleturn/manifest.json",
+      "current_grader": "GPT-5.5 adapted official task rubrics; not official ImgEdit-Judge checkpoint"
+    }
+  ],
+  "teacher_models": [
+    "GPT-6.1-Sol",
+    "GPT-6.2-Sol",
+    "DeepSeek-V4.1-Flash",
+    "GLM-5.4"
+  ],
+  "first_baseline": {
+    "model": "Qwen/Qwen-Image-2.1",
+    "revision": "d26bb61231c349cf6b7896fa83353113880e1ba3",
+    "code_commit": "8511e800261f107322073995dfd4a06ce962aa45",
+    "steps": 40,
+    "seed": 42,
+    "outputs_per_case": 1,
+    "worker_job": "f80fe006d1875d89",
+    "trial": "454993322",
+    "gpus": [
+      0,
+      1
+    ]
+  },
+  "training_protection": {
+    "evaluation_assets_forbidden_for_SFT_RL": true,
+    "holdout_scope": [
+      "test IDs",
+      "all source and target RGB versions",
+      "all session turns",
+      "crops and rewrites",
+      "generated outputs"
+    ],
+    "train_allowed": "verified official train splits only, followed by RGB/near-duplicate and source-family checks",
+    "benchmark_test_driven_recipe_tuning": false
+  },
+  "data_policy": {
+    "legacy_originals_preserved": true,
+    "final_qualified_legacy_tasks_remain_in_Full": true,
+    "new_production_priority": [
+      "photo local attributes",
+      "background/global/style",
+      "remove/add/replace where actual outcome qualifies",
+      "English embedded text/layout"
+    ],
+    "new_scientific_acquisition": "paused while the existing large scientific reservoir is screened",
+    "final_ratios": "use all qualified retained and new RFT/TI; no new ratio sweep; select training duration on EditVal-200",
+    "new_candidates": "image-verified candidates remain pending final decontamination, grounding and native processor checks"
+  },
+  "storage": "/mnt/bn/embodied-lf3/masiyuan/qwen_pixel/benchmarks/five_suite_20261128",
+  "new_host_local_cache_allowed": false,
+  "native_models": [
+    {
+      "model_id": "Qwen/Qwen3.5-9B",
+      "revision": "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
+      "stage": "post-trained",
+      "gpu": 2,
+      "weights": "existing embodied-lf mount, read-only; all shards SHA256 verified"
+    },
+    {
+      "model_id": "Qwen/Qwen3.8-27B",
+      "revision": "37561816e66b5b9153b1b64c10968c18c1e6f4a0",
+      "stage": "post-trained",
+      "gpu": 3,
+      "weights": "existing embodied-lf3 cache, all shards SHA256 verified"
+    }
+  ],
+  "native_size_claim": "within each model, compare untuned to its trained checkpoint; releases differ, not a pure parameter-count causal comparison"
+}

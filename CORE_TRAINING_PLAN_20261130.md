@@ -1,0 +1,43 @@
+# Qwen Pixel-Edit：收敛后的训练与实验方案
+
+本阶段只回答三个问题：SFT 的 loss 与编辑质量如何随训练量变化；RL 能否在同一 SFT 起点上进一步提高质量；学生与 GPT-6.1-Sol、Qwen-Image 的差距有多大。旧配比、RGB 与推理数值探索保留为归档，不再作为主实验矩阵。
+
+## 统一验证与基线
+
+- EditVal-200：100 个 MagicBrush 官方 dev 任务、100 个 Emu Edit 官方 validation 任务；MagicBrush 按 session 去重并排除旧 eval64 的 session，Emu 按官方任务类型平衡抽样并按原图 hash 去重。固定 seed、case IDs、source bytes 和 manifest SHA-256。
+- 使用官方原始英文指令，保留完整 RGB 原图尺寸；不输入目标、mask 或官方目标描述。程序模型统一 source-first、同一 system/prompt、6144 输出 token 上限和单次 completion；本地模型使用 deterministic greedy。API 的 reasoning 与内部图像预处理不可视为与本地模型完全等预算，必须保留服务回执。
+- 首轮测 GPT-6.1-Sol、原生 Qwen 9B / 27B、已保留的混合 SFT 27B adapter、Qwen-Image-2.1（40 diffusion steps、seed 42、一张输出）。完整训练后检查点使用同一协议。
+- 验证集使用相同四维图像结果 judge：指令遵循、非目标保持、视觉质量、完整目标区域，各项至少 4/5 且区域完整才算严格成功。服务失败、截断、执行失败、评分待完成分别记录。部分已评分子集不作最终排名。
+- EditVal 用于选训练时长和 RL 超参数，严禁用于 SFT/RL 或 teacher 训练数据生成。五套正式 test：MagicBrush、Emu Edit、PIE-Bench++、GEdit-Bench、ImgEdit-Bench；保留原来完整 test 分母，最终补齐各 benchmark 官方指标。++ 不与原 PIE 的分数直接混报。
+
+## SFT：训练量与质量曲线
+
+训练数据是全部最终合格的历史存量加新增 RFT/TI 监督轨迹，去重后冻结；不把新增约一千候选当成整个数据集。RFT/TI 按监督行计数可相加，同时单报唯一 source/task 数。InstructPix2Pix 停止新增，历史数据保留；不符合最终来源或质量要求的监督不进入本次训练。
+
+最终筛选需实际完成：英文与执行契约、完整代码及图像审核证据、正式 test 和 EditVal 原图/同源图排除、精确 Qwen processor 的上下文和输出预算检查。按真实原图训练，不能缩图后沿用绝对坐标标签。原数据保留，筛选和排除理由另存。训练前冻结 manifest 和哈希，之后新增数据进入下一版本。
+
+固定主配方：assistant-only SFT，LoRA rank 16 / alpha 32，language-model hybrid scope，无额外 geometry 权重，bf16，SDPA，gradient checkpointing，context 8192、image_max_pixels 262144、accumulation 2、初始 LR 2e-5。先计划两轮合格数据曝光，warmup 取总步数约 3%；scheduler 的跨度按完整两轮设置，不再以 8M token 提前衰减完毕。先以 27B 验证主配方，9B 使用相同数据与同模型内前后对照；不能把不同代际差异当作纯参数量效应。
+
+在 0.25 / 0.5 / 1 / 2 轮附近保存 adapter，记录实际 sample IDs、唯一覆盖、累计优化样本数、跳过及 assistant tokens。保留完整 optimizer/scheduler/RNG/sampler continuation state。各检查点测完整 EditVal-200；若 1→2 轮质量仍提高且无保持能力退化，再扩至 3 轮。固定计划 horizon 后中途采样 checkpoint；不因想早点观察而缩短 scheduler。
+
+当前历史混合 seed42：1343 optimizer steps × accumulation2 ≈2686 次优化样本，相对于12006行约0.224名义轮次；seed43同预算同样不构成一轮。历史缺少完整采样日志，不能反推精确唯一覆盖。尾段 seed42 最后100步 loss略降、seed43上升，不支持“最后还一直明显降低”。旧中间 checkpoint 不在磁盘，seed43只有曲线没有adapter；不能补造。已有seed42最终adapter可以重新评测。旧adapter重启不称完整状态续训。
+
+图表：训练 loss 对 actual assistant tokens / 实际曝光；EditVal 严格成功率与各质量维度对曝光。GPT61和Qwen-Image是同验证集固定水平 reference；只在完成同一200题评分后绘制。按源图分组 bootstrap 区间，并比较相同 case 上的成功变化。
+
+## RL：是否在 SFT 上增加收益
+
+旧 RL 两次各3个真实更新只算工程smoke；固定数值复测 SFT11/64→RL10/64，未显示稳定改善。不把旧greedy的3→11提升作为正式收益。
+
+起点由 SFT 的 EditVal 曲线选定。使用与验证/测试分离的训练任务，冻结起始 SFT reference，单轮程序 completion，每组4个真实采样。执行实际程序并评估实际图像；执行或语法成功本身不给编辑成功奖励。现有奖励最高1，合格的部分结果较低，零方差组跳过；judge缺失不可当作零奖励。
+
+先跑50次**真实optimizer更新**，在0 / 10 / 25 / 50更新保存并测同一EditVal；rollout group上限与更新目标分开，例如最多400组。初始设置LR1e-6、beta0.01、temperature0.7、top_p1、group4、输出6144、context8192。每个节点记录真实更新、rollout数、各质量维度和奖励分布、零方差/评分缺失跳过率、KL、输出长度、成本和耗时。只有效果改善且无显著保持/质量退化再延长100/200更新；若大量零方差或解析/截断失败，先定位瓶颈，不能靠增加无效组宣称训练更充分。
+
+同一SFT起点同时做continued-SFT控制。按实际assistant训练token及耗时报告匹配程度，RL采样、judge成本单列，不能把“同optimizer步数”直接称同计算预算。50步阶段确认后用第二seed复核主收益；主表只保留最佳SFT、SFT→RL、continued-SFT和baseline。RL优化目标与最终验证judge有共同来源，最终test须包含官方指标以及盲评样例复核，避免只学会迎合自建judge。
+
+执行支持：`rl/run_oneshot_grpo.py` 新增 `--save-at-updates 10,25,50`，按实际成功的 optimizer 更新保存检查点，并逐组记录累计更新、rollout、KL、clip比例和输出长度；支持 `--checkpoint-hook` 将每个检查点交给同一 EditVal evaluator。checkpoint 是可评测的 policy adapter，不包含完整 RL optimizer/RNG 状态，不能声称可精确断点续训。此次尚未启动50步正式RL，需先由SFT质量曲线选定起点。
+
+## 执行与收口
+
+已有8×H20任务311e73228b27bad7本轮实测GPU均为空闲；现有A800任务继续正式benchmark。优先占用H20进行EditVal和checkpoint测量，训练与评测不抢同一卡。结果与缓存均放云盘；不复制大模型权重，检查引用路径真实可达。代码版本、模型/adapter哈希和运行配置必须记录，启动回执不等于模型加载或评测完成。
+
+网页只主展示SFT学习曲线、EditVal baseline/学生比较、RL增益验证；旧配比/RGB/旧64题表格收进折叠归档。没有完成的测量显示待测，不画假参考线。

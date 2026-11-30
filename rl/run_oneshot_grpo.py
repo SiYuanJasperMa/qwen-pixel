@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 import random
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -72,7 +73,12 @@ def main():
     p.add_argument('--seed', type=int, default=123)
     p.add_argument('--temperature', type=float, default=1.)
     p.add_argument('--decode-policy', choices=['legacy','deterministic'], default='legacy')
+    p.add_argument('--save-at-updates', default='', help='Comma-separated actual optimizer updates to checkpoint, e.g. 10,25,50.')
+    p.add_argument('--checkpoint-hook', default=None, help='Optional checkpoint evaluator accepting --checkpoint and --step.')
     args = p.parse_args()
+    save_updates = {int(value) for value in args.save_at_updates.split(',') if value.strip()}
+    if any(value <= 0 or value > args.updates for value in save_updates):
+        p.error('--save-at-updates must lie in 1..updates')
     if args.group_size < 2 or args.updates < 1 or args.temperature <= 0:
         raise ValueError('Need at least two completions per group and one update.')
     random.seed(args.seed); torch.manual_seed(args.seed)
@@ -177,6 +183,7 @@ def main():
             probes = params[:8]
             before = [v.detach().float().cpu().clone() for v in probes]
             loss_sum = 0.
+            kl_sum, token_count, clipped_count = 0., 0, 0
             for sample, advantage in zip(samples, advantages):
                 inputs = encode_oneshot(processor, sample['row'], model.device, True, args.max_seq_len)
                 current = logps(model, inputs, args.temperature)
@@ -187,6 +194,9 @@ def main():
                     ratio.clamp(.8, 1.2) * advantage.to(current.device))
                 delta = (ref - current).clamp(-20, 20)
                 kl = torch.exp(delta) - delta - 1
+                kl_sum += float(kl.detach().sum())
+                token_count += current.numel()
+                clipped_count += int(((ratio.detach() < .8) | (ratio.detach() > 1.2)).sum())
                 loss = (-surrogate + args.beta * kl).mean() / len(samples)
                 loss.backward(); loss_sum += float(loss.detach())
                 del inputs, current, loss
@@ -202,11 +212,35 @@ def main():
                 raise RuntimeError('No measured adapter update.')
             updates += 1
             record.update(updated=True, loss=loss_sum, grad_norm=float(norm),
-                          parameter_delta_l1=change)
+                          parameter_delta_l1=change, mean_token_kl=kl_sum/token_count,
+                          clipped_token_fraction=clipped_count/token_count)
         records.append(record)
+        record['optimizer_updates'] = updates
+        record['rollout_groups'] = group + 1
+        record['sampled_completions'] = (group + 1) * args.group_size
+        record['mean_sampled_tokens'] = sum(len(s['row']['target_token_ids']) for s in samples)/len(samples)
         with (out / 'metrics.jsonl').open('a') as f:
             f.write(json.dumps(record) + '\n')
         print('GRPO_GROUP', json.dumps(record), flush=True)
+        if record['updated'] and updates in save_updates:
+            checkpoint_path = out / f'checkpoint-update-{updates}'
+            model.set_adapter('default')
+            model.save_pretrained(checkpoint_path, selected_adapters=['default'])
+            processor.save_pretrained(checkpoint_path)
+            (checkpoint_path / 'run_state.json').write_text(json.dumps({
+                'optimizer_updates': updates, 'rollout_groups': group + 1,
+                'arguments': vars(args), 'initial_reference_sha256': initial_reference_sha256,
+                'reference_unchanged': reference_digest(model) == initial_reference_sha256,
+                'checkpoint_type': 'policy_adapter_for_evaluation; not full training continuation',
+            }, indent=2))
+            print('RL_CHECKPOINT_SAVED', updates, str(checkpoint_path), flush=True)
+            if args.checkpoint_hook:
+                with (checkpoint_path / 'evaluation_hook.log').open('w') as stream:
+                    process = subprocess.Popen([sys.executable, args.checkpoint_hook,
+                        '--checkpoint', str(checkpoint_path), '--step', str(updates)],
+                        stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
+                        start_new_session=True)
+                print('RL_CHECKPOINT_EVALUATION_STARTED', updates, process.pid, flush=True)
         if updates >= args.updates:
             break
     model.set_adapter('default')

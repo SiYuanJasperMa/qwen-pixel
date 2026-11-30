@@ -1,0 +1,74 @@
+{
+  "magicbrush": {
+    "repo": "osunlp/MagicBrush",
+    "revision": "6c254560879df7851233ea0fd2ae2a62764d0ef2",
+    "files": [
+      {
+        "rfilename": "data/dev-00000-of-00004-f147d414270a90e1.parquet",
+        "blobId": "d84c5f7dee00e1733f934022ddde56d1a8b02f18",
+        "size": 386604794,
+        "lfs": {
+          "sha256": "db6789cd858412dec664f9834a6309e9f998bcc827ac70d3f78252da10be4f97",
+          "size": 386604794,
+          "pointerSize": 134
+        }
+      },
+      {
+        "rfilename": "data/dev-00001-of-00004-8ef3de1dc8cb8a6a.parquet",
+        "blobId": "fed51a8b4e77a7ca895bf413ff049591543ff700",
+        "size": 380080721,
+        "lfs": {
+          "sha256": "b24b742434693a74e9d850e43e09898ce82287cbb85fb363eb64433f4a90bff5",
+          "size": 380080721,
+          "pointerSize": 134
+        }
+      },
+      {
+        "rfilename": "data/dev-00002-of-00004-54c4d7b0a9e49db5.parquet",
+        "blobId": "aab623303bf2b4abd881bf6c05e848479b4917b9",
+        "size": 374144282,
+        "lfs": {
+          "sha256": "1cd48ed4cedcf31f66b891ea3fa16ae843b611a7d11655c2a3ca98bdee6687fc",
+          "size": 374144282,
+          "pointerSize": 134
+        }
+      },
+      {
+        "rfilename": "data/dev-00003-of-00004-384b81a61c93b7e3.parquet",
+        "blobId": "60deb78a1302f2f74171faa5f5a725e230ce51fb",
+        "size": 380369696,
+        "lfs": {
+          "sha256": "87c6316cf2ef36b157954d4a3df1efcb8f3b6f7e8872101a769919d8ad088bbf",
+          "size": 380369696,
+          "pointerSize": 134
+        }
+      }
+    ]
+  },
+  "emu_edit": {
+    "repo": "facebook/emu_edit_test_set",
+    "revision": "b31936a0b6c267e87d373014034cd8fb44ced2fb",
+    "files": [
+      {
+        "rfilename": "data/validation-00000-of-00002-640e25945b791daf.parquet",
+        "blobId": "90adb9f4817dbd3be05cb43ae1a8001e32841c9b",
+        "size": 326963918,
+        "lfs": {
+          "sha256": "3876b14b015711efeaddc8128165c40688b570f82191faa1932affd76ac321b4",
+          "size": 326963918,
+          "pointerSize": 134
+        }
+      },
+      {
+        "rfilename": "data/validation-00001-of-00002-67aba7214382c791.parquet",
+        "blobId": "870c1c2d44f797ec110f7501d966ea8617cd1109",
+        "size": 324287175,
+        "lfs": {
+          "sha256": "765d94e22cce75173763111ae2fb4448cec0de6e0d6c6a62e6821591c67ce028",
+          "size": 324287175,
+          "pointerSize": 134
+        }
+      }
+    ]
+  }
+}

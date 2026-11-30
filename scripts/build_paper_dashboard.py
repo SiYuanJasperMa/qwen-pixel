@@ -1,0 +1,291 @@
+"""Build the current image-editing dashboard on LF3, with public metrics only."""
+from __future__ import annotations
+
+import collections
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+
+from PIL import Image, ImageOps
+import importlib
+import collect_dashboard_experiments as experiment_module
+importlib.reload(experiment_module)
+collect_experiments = experiment_module.collect
+render_experiments = experiment_module.render
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = ROOT / 'benchmarks/five_suite_20261128'
+OUT = BASE / 'web_dashboard'
+TEMPLATE = ROOT / 'scripts/paper_dashboard.html'
+MODELS = ['Qwen-Image-2.1', 'GPT-6.2-Sol', 'GPT-6.1-Sol',
+          'DeepSeek-V4.1-Flash', 'GLM-5.4', 'Qwen3.8-27B', 'Qwen3.5-9B']
+
+
+def read(path, default=None):
+    try:
+        return json.loads(Path(path).read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {} if default is None else default
+
+
+def write(path, content):
+    path = Path(path)
+    temp = path.with_suffix(path.suffix + '.tmp')
+    temp.write_text(content)
+    os.replace(temp, path)
+
+
+def thumbnail(path):
+    path = Path(path)
+    if not path.is_file():
+        return None
+    stat = path.stat()
+    key = hashlib.sha256(f'{path}:{stat.st_size}:{stat.st_mtime_ns}'.encode()).hexdigest()[:20]
+    destination = OUT / 'paper_assets' / key[:2] / f'{key}.jpg'
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if not destination.exists():
+        with Image.open(path) as source:
+            image = ImageOps.exif_transpose(source)
+            if image.mode in ('RGBA', 'LA') or 'transparency' in image.info:
+                rgba = image.convert('RGBA')
+                white = Image.new('RGBA', rgba.size, 'white')
+                image = Image.alpha_composite(white, rgba).convert('RGB')
+            else:
+                image = image.convert('RGB')
+            image.thumbnail((640, 640), Image.Resampling.LANCZOS)
+            image.save(destination, quality=85, optimize=True)
+    return destination.relative_to(OUT).as_posix()
+
+
+def output_path(record):
+    return record.get('image') or (record.get('execution') or {}).get('output')
+
+
+def build():
+    (OUT / 'assets').mkdir(parents=True, exist_ok=True)
+    production = BASE / 'sft_production_v1'
+    status = read(production / 'status.json')
+    rows = []
+    for line in (production / 'sft_candidates.jsonl').read_text().splitlines():
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            # A concurrent append may leave just the last line incomplete.
+            continue
+    rows = list({(r['meta']['task_id'], r['meta']['mode']): r for r in rows}.values())
+    teachers, sources = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
+    for row in rows:
+        meta = row['meta']
+        teachers[meta['teacher']][meta['mode']] += 1
+        sources[meta['dataset']][meta['mode']] += 1
+    counts = collections.Counter(r['meta']['mode'] for r in rows)
+    now = dt.datetime.now(dt.timezone.utc)
+    previous = read(BASE / 'progress_audit_20261130.json')
+    recovery = read(BASE / 'storage_recovery_report_20261129.json')
+    history = read(OUT / 'history.json', [])
+    anchors = [(recovery.get('production_status', {}).get('updated'), recovery.get('candidate_rows')),
+               (previous.get('data_status', {}).get('updated'), previous.get('candidates', {}).get('rows')),
+               (status.get('updated'), len(rows))]
+    history.extend({'time': stamp, 'rows': count} for stamp, count in anchors if stamp and count is not None)
+    history = sorted({r['time']: r for r in history}.values(), key=lambda r: r['time'])[-500:]
+    write(OUT / 'history.json', json.dumps(history))
+    lifecycle = read(BASE / 'runs/data_recovery_20261129.json')
+    pid = lifecycle.get('child_pid')
+    alive = None
+    if pid:
+        try:
+            command = Path(f'/proc/{pid}/cmdline').read_bytes()
+            alive = b'produce_paper_data.py' in command
+        except (FileNotFoundError, PermissionError):
+            pass
+    fresh = now.timestamp() - status.get('updated', 0) < 600
+    active = alive is True and fresh and status.get('state') == 'running'
+    state = {'updated': now.isoformat(), 'production_updated': status.get('updated'),
+             'production': {'rows': len(rows), 'rft': counts['rft'], 'ti': counts['ti'],
+                            'attempts': status.get('attempted_responses', 0),
+                            'final_qualified': status.get('final_qualified_rows', 0),
+                            'workers': status.get('workers', 0), 'active': active,
+                            'process_verified': alive, 'fresh_counters': fresh},
+             'teachers': {k: dict(v) for k, v in teachers.items()},
+             'sources': {k: dict(v) for k, v in sources.items()}, 'history': history,
+             'models': [], 'benchmark_cases': [], 'training_cases': []}
+    state['experiments'] = collect_experiments()
+    state['experiment_html'] = render_experiments(state['experiments'])
+    streaming = BASE / 'runs/official_teacher_benchmarks/summary_streaming.json'
+    state['official_suite_results'] = read(streaming if streaming.exists() else BASE / 'runs/official_teacher_benchmarks/summary.json')
+    glm_recovery = read(BASE / 'runs/official_teacher_benchmarks/glm_recovery_summary.json')
+    for suite, values in glm_recovery.get('suites', {}).items():
+        entry = state['official_suite_results'].get('suites', {}).get(suite)
+        if entry is not None:
+            entry['models']['GLM-5.4'] = values
+    qwen_scores = read(BASE / 'runs/official_qwen_scores/summary.json')
+    for suite, values in qwen_scores.get('suites', {}).items():
+        entry = state['official_suite_results'].get('suites', {}).get(suite)
+        if entry is not None:
+            entry['models'].update(values['models'])
+    state['official_preparation'] = {suite: read(BASE / 'inputs' / (suite + '_test') / 'manifest.json')
+                                     for suite in ['magicbrush', 'emu_edit', 'gedit', 'pie_bench']}
+    live_launches = read(BASE / 'inputs/imgedit_recovery_20261130/gpu_launches.json', [])
+    state['benchmark_execution'] = {
+        'gpu_job': '512bdb4d628fd0aa', 'gpu_hardware_observed': 'A800 80GB × 8',
+        'gpu_shards': [{'name': j['name'], 'model': j['model'], 'gpu': j['gpu'],
+                        'cases': j['cases'], 'status': read(j['state']).get('status', 'not_started')}
+                       for j in live_launches],
+        'teacher_recovery': read(BASE / 'runs/teacher_benchmark_recovery_20261130.json').get('status', 'unknown'),
+        'test_download_recovery': read(BASE / 'runs/official_range_downloads_20261130.json').get('status')
+                                 or read(BASE / 'runs/official_tests_recovery_20261130.json').get('status', 'unknown'),
+    }
+    queue = read(BASE / 'runs/gpu_queue_progress.json')
+    if queue.get('phases'):
+        current = []
+        for model, paths in queue['phases'].items():
+            original = [j for j in live_launches if j['model'] == model]
+            for i, path in enumerate(paths):
+                current.append({'name': Path(path).stem, 'model': model,
+                                'gpu': original[i]['gpu'] if i < len(original) else None,
+                                'status': read(path).get('status', 'unknown')})
+        state['benchmark_execution']['gpu_shards'] = current
+        state['benchmark_execution']['queue'] = queue['models']
+    inventory = read(BASE / 'legacy_inventory_audit_20261130.json')
+    if inventory:
+        legacy = inventory['legacy']
+        state['inventory'] = {
+            'checked': inventory['checked_utc'],
+            'legacy_rows': legacy['rows'], 'legacy_rft': legacy['modes'].get('rft', 0),
+            'legacy_ti': legacy['modes'].get('ti', 0),
+            'legacy_sources': legacy['sources'], 'snapshot': legacy['snapshot'],
+            'physical_volume': legacy['physical_volume'],
+            'hash_verified': legacy['manifest_hash_match'],
+            'combined_retained_rows': legacy['rows'] + len(rows),
+            'early_sets': [{'label': x['label'], 'rows': x['rows']}
+                           for x in inventory['early_comparison_sets']],
+            'final_paper_audit': 'pending',
+        }
+        screened = read(BASE / 'retained_inventory_v1/summary.json')
+        if screened:
+            additional = max(0, len(rows) - screened['input_rows']['paper_new'])
+            state['inventory']['unified'] = {
+                'retained_rows': screened['unique_retained_rows'] + additional,
+                'duplicate_export_rows': screened['duplicate_export_rows'],
+                'initial_screen_checked': screened['unique_retained_rows'],
+                'initial_screen_flagged': screened['initial_screen_status'].get('flagged_by_initial_screen', 0),
+                'pending_final_audit': screened['initial_screen_status'].get('pending_final_paper_audit', 0),
+                'new_pending_initial_screen': additional,
+                'missing_source_image_paths': screened['missing_image_paths'],
+                'final_qualified_rows': screened['final_qualified_rows'],
+                'updated': screened['checked_utc'],
+                'original_exports_modified': screened['original_exports_modified'],
+                'dedup_policy': screened['dedup_policy'],
+            }
+    api_summary = read(BASE / 'runs/teacher_imgedit_v4/summary.json')
+    image_summary = read(BASE / 'runs/image_scores/summary.json')
+    for model in MODELS:
+        item = api_summary.get('models', {}).get(model) or image_summary.get('models', {}).get(model, {})
+        folders = {'Qwen-Image-2.1': 'qwenimage21_imgedit_v1', 'Qwen3.5-9B': 'native_qwen9_instruct_imgedit_v1', 'Qwen3.8-27B': 'native_qwen27_imgedit_v1'}
+        recorded = len(list((BASE / 'runs' / folders[model] / 'cases').glob('*/result.json'))) if model in folders else item.get('attempted', 0)
+        state['models'].append({'name': model, 'attempted': recorded,
+                                'judged': item.get('judged', 0), 'pass': item.get('image_pass', 0),
+                                'mean': item.get('mean_score_on_judged'), 'scheduled': 737})
+    state['evaluation_updated'] = max((BASE / 'runs/teacher_imgedit_v4/summary.json').stat().st_mtime,
+                                      (BASE / 'runs/image_scores/summary.json').stat().st_mtime)
+    registry = read(BASE / 'five_suite_registry.json')
+    state['suites'] = [{'name': s['name'], 'scope': s.get('split', s.get('setting', '官方 evaluation')),
+                        'cases': s.get('metadata_turns', s.get('metadata_cases', s.get('verified_cases', s.get('expected_cases_from_paper')))),
+                        'started': s['name'] == 'ImgEdit-Bench'} for s in registry['suites']]
+    suite_keys = {'MagicBrush': 'magicbrush', 'Emu Edit': 'emu_edit', 'GEdit-Bench': 'gedit', 'PIE-Bench++': 'pie_bench'}
+    for entry in state['suites']:
+        key = suite_keys.get(entry['name'])
+        if key:
+            prepared = state['official_preparation'].get(key, {})
+            scored = state['official_suite_results'].get('suites', {}).get(key, {})
+            entry['prepared_cases'] = prepared.get('prepared_cases', 0)
+            entry['started'] = any(r.get('attempted', 0) for r in scored.get('models', {}).values())
+            if prepared.get('scheduled_full_cases') is not None:
+                entry['cases'] = prepared['scheduled_full_cases']
+    state['gpu'] = {'checked': previous.get('checked_utc'),
+                    'stopped': sum(isinstance(v, dict) and v.get('status') == 'stopped' for v in previous.get('GPU_jobs', {}).values()),
+                    'fresh_query': False}
+    rl = read(ROOT / 'outputs/rl_smoke_en_seed126_20261125/train/summary.json')
+    ev = read(ROOT / 'outputs/rl_smoke_en_seed126_20261125/eval/summary.json')
+    state['rl'] = {'date': '2026-11-25', 'updates': rl.get('optimizer_updates'),
+                    'nonzero_update': rl.get('nonzero_update_verified'),
+                    'tasks': ev.get('tasks'), 'passes': ev.get('judge_pass')}
+    tasks = [json.loads(line) for line in (BASE / 'inputs/imgedit_singleturn/tasks.jsonl').read_text().splitlines() if line.strip()]
+    folders = {'Qwen-Image-2.1': BASE / 'runs/qwenimage21_imgedit_v1/cases',
+               'Qwen3.8-27B': BASE / 'runs/native_qwen27_imgedit_v1/cases',
+               'Qwen3.5-9B': BASE / 'runs/native_qwen9_instruct_imgedit_v1/cases'}
+    chosen = collections.Counter()
+    # Deterministic task order and edit-category coverage, independent of scores.
+    for task in tasks:
+        category = task['edit_type']
+        if chosen[category] >= 1:
+            continue
+        baseline = folders['Qwen-Image-2.1'] / task['id'] / 'result.json'
+        if not baseline.is_file():
+            continue
+        case = {'id': task['id'], 'instruction': task['instruction'], 'type': category,
+                'source': thumbnail(task['image']), 'outputs': {}}
+        for model in MODELS:
+            path = folders[model] / task['id'] / 'result.json' if model in folders else BASE / 'runs/teacher_imgedit_v4' / model / task['id'] / 'result.json'
+            result = read(path)
+            if not result:
+                case['outputs'][model] = {'status': '尚无结果'}
+                continue
+            image = output_path(result)
+            grade = result if model not in folders else read(BASE / 'runs/image_scores' / model / f'{task["id"]}.json')
+            case['outputs'][model] = {'status': result.get('status', 'unknown'),
+                                       'image': thumbnail(image) if image else None,
+                                       'mean': grade.get('mean_score'), 'scores': grade.get('scores', {})}
+        if case['source']:
+            state['benchmark_cases'].append(case)
+            chosen[category] += 1
+    picked = collections.Counter()
+    # Recent examples, capped evenly across teacher/mode; no selection by score.
+    for row in reversed(rows):
+        meta = row['meta']
+        key = (meta['teacher'], meta['mode'])
+        if picked[key] >= 3:
+            continue
+        hashed = hashlib.sha256(meta['task_id'].encode()).hexdigest()
+        record = read(production / 'records' / f'{hashed}_{meta["mode"]}.json')
+        output = production / 'verified_outputs' / f'{hashed}_{meta["mode"]}.png'
+        before, after = thumbnail(row['image']), thumbnail(output)
+        if not before or not after:
+            continue
+        answer = json.loads(row['answer'])
+        state['training_cases'].append({'id': row['id'], 'teacher': meta['teacher'], 'mode': meta['mode'],
+                                       'source_name': meta['dataset'], 'source': before, 'output': after,
+                                       'instruction': record.get('instruction', row['instruction'].split('Edit instruction:')[-1].strip()),
+                                       'code': answer.get('executable_code', ''),
+                                       'scores': record.get('judge', {}), 'time': record.get('ended_at')})
+        picked[key] += 1
+    encoded = json.dumps(state, ensure_ascii=False).replace('<', '\\u003c')
+    page = TEMPLATE.read_text().replace('__STATE__', encoded).replace('__EXPERIMENTS__', state['experiment_html']).replace('__TOTAL__', f'{len(rows):,}').replace('__RFT__', f'{counts["rft"]:,}').replace('__TI__', f'{counts["ti"]:,}')
+    write(OUT / 'index.html', page)
+    write(OUT / 'progress.json', json.dumps(state, ensure_ascii=False, indent=2))
+    write(OUT / 'README.md', '---\ntitle: Qwen Pixel-Edit · Live Research\nemoji: 🟩\ncolorFrom: green\ncolorTo: blue\nsdk: static\npinned: false\n---\n\nImage editing research: benchmark progress, teacher data construction and visual comparisons.\n')
+    references = set()
+    for case in state['benchmark_cases']:
+        references.add(case['source'])
+        references.update(v['image'] for v in case['outputs'].values() if v.get('image'))
+    for case in state['training_cases']:
+        references.update([case['source'], case['output']])
+    missing = [name for name in references if not (OUT / name).is_file()]
+    if missing:
+        raise ValueError(f'Missing public images: {missing}')
+    for name in references:
+        with Image.open(OUT / name) as image:
+            image.verify()
+    # Never ship credentials or private absolute paths in the public payload.
+    if '/mnt/bn/' in encoded or 'hf_' in encoded or 'ghp_' in encoded:
+        raise ValueError('Private path or credential marker in public payload')
+    print(json.dumps({'rows': len(rows), 'rft': counts['rft'], 'ti': counts['ti'],
+                       'active': active, 'benchmark_examples': len(state['benchmark_cases']),
+                       'training_examples': len(state['training_cases']), 'assets': len(references)}, ensure_ascii=False), flush=True)
+    return OUT, references
+
+
+if __name__ == '__main__':
+    build()

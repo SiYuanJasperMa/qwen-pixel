@@ -1,0 +1,247 @@
+"""Public, artifact-backed SFT/RL/input-ablation evidence for the dashboard."""
+from __future__ import annotations
+import datetime as dt
+import html
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def read(path):
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def lines(path):
+    if not path.exists():
+        return []
+    result = []
+    for line in path.read_text().splitlines():
+        try:
+            result.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return result
+
+
+def evaluation(summary):
+    if not summary:
+        return None
+    return {k: summary.get(k) for k in ['tasks', 'parsed', 'executed', 'judge_pass',
+                                       'judge_pending', 'overall_pass_rate', 'decode_policy']}
+
+
+def training(folder, label, cohort, dataset_rows, budget, seed):
+    path = ROOT / 'outputs' / folder
+    metrics = lines(path / 'train/metrics.jsonl')
+    latest = metrics[-1] if metrics else {}
+    checkpoints = sorted((path / 'train').glob('checkpoint-*'),
+                         key=lambda p: int(p.name.split('-')[-1]))
+    checkpoint = checkpoints[-1] if checkpoints else None
+    config = read(checkpoint / 'run_state.json') if checkpoint else {}
+    adapter = read(checkpoint / 'adapter_config.json') if checkpoint else {}
+    gradient = read(path / 'train/gradient_check.json')
+    curve = []
+    for i in sorted(set([*range(0, len(metrics), 10), len(metrics)-1])):
+        if i < 0:
+            continue
+        window = metrics[max(0, i-29):i+1]
+        curve.append([metrics[i]['supervised_tokens'], sum(r['loss'] for r in window)/len(window)])
+    args = config.get('arguments', {})
+    ev = evaluation(read(path / 'eval/summary.json'))
+    tail = metrics[-100:]
+    previous = metrics[-200:-100]
+    return {'id': folder, 'name': label, 'cohort': cohort,
+            'model': Path(adapter.get('base_model_name_or_path', args.get('model', 'Qwen3.8-27B'))).name,
+            'dataset_rows': dataset_rows, 'budget': budget, 'seed': args.get('seed', seed),
+            'step': latest.get('step'), 'assistant_tokens': latest.get('supervised_tokens'),
+            'last_loss': latest.get('loss'), 'elapsed_hours': latest.get('elapsed_seconds', 0)/3600 if latest else None,
+            'rank': adapter.get('r', 16), 'learning_rate': args.get('lr'),
+            'max_seq_len': args.get('max_seq_len', 8192),
+            'assistant_only_loss': gradient.get('assistant_only_loss'),
+            'nonzero_update_verified': gradient.get('first_step_nonzero_grad'),
+            'checkpoint_present': bool(checkpoint and (checkpoint / 'adapter_model.safetensors').exists()),
+            'checkpoint': checkpoint.name if checkpoint else None, 'curve': curve, 'evaluation': ev,
+            'last100_loss': sum(r['loss'] for r in tail)/len(tail) if tail else None,
+            'previous100_loss': sum(r['loss'] for r in previous)/len(previous) if previous else None,
+            'nominal_sample_occurrences': latest.get('step', 0) * args.get('accum', 2),
+            'nominal_passes': latest.get('step', 0) * args.get('accum', 2) / dataset_rows,
+            'status': '训练与评测产物已保存' if ev else '训练曲线已保存；完整评测未闭合'}
+
+
+def collect():
+    sft = [training(name, label, '8m', rows, 8000000, seed) for name, label, rows, seed in [
+        ('star_comparison_rft_v1', '纯 RFT · seed 42', 8601, 42),
+        ('star_comparison_mixed_v1', 'RFT + TI · seed 42', 12006, 42),
+        ('star_comparison_rft_seed43', '纯 RFT · seed 43', 8601, 43),
+        ('star_comparison_mixed_seed43', 'RFT + TI · seed 43', 12006, 43)]]
+    ratio_folder = ROOT / 'outputs/paired_method_sft_20261125'
+    exposure = read(ratio_folder / 'exposure.json')
+    ratios = []
+    for name, fraction in [('ti00', 0), ('ti25', .25), ('ti50', .5)]:
+        item = training('paired_method_sft_20261125/' + name, f'TI {fraction:.0%}', 'ratio', 256, 1000000, 20261125)
+        item.update(ti_row_fraction=fraction, ti_token_fraction=exposure.get(name, {}).get('ti_token_fraction'),
+                    includes_retired_source='instructpix2pix' in exposure.get(name, {}).get('source_tokens', {}))
+        ratios.append(item)
+    deterministic = []
+    for name, label in [('zero_shot_deterministic', '原生 Qwen 27B'),
+                        ('rl_initial_deterministic', 'SFT 起点'),
+                        ('rl_updated_deterministic', 'SFT + RL · seed 125')]:
+        deterministic.append({'name': label, 'evaluation': evaluation(read(ratio_folder / name / 'summary.json'))})
+    deterministic.append({'name': 'SFT + RL · seed 126',
+                          'evaluation': evaluation(read(ROOT / 'outputs/rl_smoke_en_seed126_20261125/eval/summary.json'))})
+    rl_runs = []
+    for name in ['rl_smoke_en_20261125', 'rl_smoke_en_seed126_20261125']:
+        folder = ROOT / 'outputs' / name
+        item = read(folder / 'train/summary.json'); config = item.get('configuration', {})
+        rl_runs.append({'name': name, 'algorithm': item.get('algorithm'), 'seed': config.get('seed'),
+                        'groups': item.get('groups'), 'updates': item.get('optimizer_updates'),
+                        'nonzero_update': item.get('nonzero_update_verified'),
+                        'reference_unchanged': item.get('initial_reference_sha256') == item.get('final_reference_sha256'),
+                        'group_size': config.get('group_size'), 'lr': config.get('lr'), 'beta': config.get('beta'),
+                        'max_new_tokens': config.get('max_new_tokens'),
+                        'checkpoint_present': (folder / 'train/final_adapter/adapter_model.safetensors').exists(),
+                        'groups_detail': [{k: r.get(k) for k in ['group', 'rewards', 'reward_std', 'updated', 'grad_norm', 'parameter_delta_l1']}
+                                          for r in item.get('groups_detail', [])]})
+    legacy_pairs = {}
+    for stage in ['pre', 'post']:
+        records = [r for p in (ROOT / 'outputs/rl_smoke_en_20261125' / stage).glob('shard*/results.jsonl') for r in lines(p)]
+        if len({r['id'] for r in records}) != len(records):
+            raise ValueError('Duplicate legacy RL evaluation case')
+        legacy_pairs[stage] = {r['id']: r for r in records}
+    a, b = legacy_pairs['pre'], legacy_pairs['post']
+    matched = bool(a and b) and a.keys() == b.keys() and all(a[k]['instruction'] == b[k]['instruction'] and a[k].get('serializer_version') == b[k].get('serializer_version') for k in a)
+    legacy = {'matched': matched, 'tasks': len(a),
+              'pre_pass': sum((r.get('judge') or {}).get('pass') is True for r in a.values()),
+              'post_pass': sum((r.get('judge') or {}).get('pass') is True for r in b.values())}
+    if matched:
+        legacy['gained'] = sum(not (a[k].get('judge') or {}).get('pass') and (b[k].get('judge') or {}).get('pass') is True for k in a)
+        legacy['lost'] = sum((a[k].get('judge') or {}).get('pass') is True and not (b[k].get('judge') or {}).get('pass') for k in a)
+    raw_rgb = read(ROOT / 'outputs/gpt61_rgb_gain_val64_v1/paired_summary.json')
+    rgb = {k: raw_rgb.get(k) for k in ['paired_evaluated', 'image_only_passed', 'image_rgb_passed',
+                                       'net_gain_pp', 'mcnemar_exact_p', 'paired_bootstrap_95ci_pp', 'resolution']}
+    rgb['modes'] = {name: {k: value.get(k) for k in ['completed', 'passed', 'executed', 'mean_input_tokens', 'mean_output_tokens']}
+                    for name, value in raw_rgb.get('modes', {}).items()}
+    editval = ROOT / 'benchmarks/five_suite_20261128/inputs/editval200_v1'
+    runs = ROOT / 'benchmarks/five_suite_20261128/runs/editval200_v1'
+    core = {'validation': read(editval / 'manifest.json'),
+            'preparation': read(ROOT / 'benchmarks/five_suite_20261128/runs/editval200_preparation_v2.json') or read(ROOT / 'benchmarks/five_suite_20261128/runs/editval200_preparation_v1.json'),
+            'references': [{'name': name, 'summary': read(runs / name / 'summary.json'),
+                            'ready': bool(read(runs / name / 'model_ready.json'))} for name in
+                           ['GPT-6.1-Sol', 'Qwen-Image-2.1', 'Qwen3.8-27B', 'Qwen3.5-9B', 'Qwen-Pixel-SFT-27B']],
+            'checkpoint_quality': [read(p) for p in sorted(runs.glob('SFT-*/summary.json'))],
+            'rl_quality': [read(p) for p in sorted(runs.glob('RL-*/summary.json'))]}
+    return {'checked': dt.datetime.now(dt.timezone.utc).isoformat(), 'sft': sft, 'ratios': ratios,
+            'rl_runs': rl_runs, 'deterministic': deterministic, 'legacy_rl': legacy, 'rgb': rgb,
+            'core': core,
+            'evaluation_scope': '历史官方 MagicBrush dev64 + 自建图像 judge；不是五套 benchmark 最终成绩',
+            'formal_five_suite_SFT_RL_results': 'pending'}
+
+
+def curve_svg(rows):
+    colors = ['#94ccff', '#b8ed94', '#8d9cad', '#c0a9ff']
+    points = [p for row in rows for p in row['curve']]
+    if not points:
+        return '<p class="muted">尚无训练曲线产物。</p>'
+    xmin, xmax = 0, max(p[0] for p in points)
+    ymin, ymax = min(p[1] for p in points), max(p[1] for p in points)
+    padding = max(.03, (ymax-ymin)*.1)
+    ymin, ymax = max(0, ymin-padding), ymax+padding
+    x = lambda value: 50 + value/max(1, xmax)*590
+    y = lambda value: 205 - (value-ymin)/max(.01, ymax-ymin)*175
+    parts = ['<svg viewBox="0 0 670 245" class="training-curve" role="img" aria-label="真实训练 loss 随回答 token 变化">']
+    for i in range(5):
+        value = ymin+(ymax-ymin)*i/4; py = y(value)
+        parts.append(f'<line x1="50" y1="{py:.1f}" x2="640" y2="{py:.1f}" stroke="#2b3745"/><text x="5" y="{py+4:.1f}" fill="#a0adbc" font-size="10">{value:.2f}</text>')
+        xv = xmax*i/4
+        parts.append(f'<text x="{x(xv):.1f}" y="228" text-anchor="middle" fill="#a0adbc" font-size="10">{xv/1e6:.2f}M</text>')
+    for i, row in enumerate(rows):
+        coordinates = ' '.join(f'{x(p[0]):.1f},{y(p[1]):.1f}' for p in row['curve'])
+        dash = ' stroke-dasharray="5 4"' if 'seed43' in row['id'] else ''
+        parts.append(f'<polyline points="{coordinates}" fill="none" stroke="{colors[i%4]}" stroke-width="2"{dash}><title>{html.escape(row["name"])}</title></polyline>')
+    parts.append('</svg><div class="legend" style="flex-wrap:wrap">')
+    for i, row in enumerate(rows):
+        parts.append(f'<span><i style="background:{colors[i%4]}"></i>{html.escape(row["name"])}</span>')
+    return ''.join(parts)+'</div>'
+
+
+def render_archive(evidence):
+    esc = html.escape
+    number = lambda n: f'{n:,}' if isinstance(n, (int, float)) else '—'
+    ev_text = lambda e, key: f'{e[key]}/{e["tasks"]}' if e and e.get(key) is not None else '未完成'
+    out = ['<section id="training"><div class="section-head"><h2>实际训练实验与结果</h2><p>历史产物已回读 · 正式五套评测的训练后结果待完成</p></div><div class="grid2">']
+    for row in evidence['sft'][:2]:
+        ev = row['evaluation']; rate = 100*ev['judge_pass']/ev['tasks'] if ev else 0
+        out.append(f'<article class="panel"><span class="badge">历史 SFT · dev64</span><h3 style="margin:14px 0">{esc(row["name"])}</h3><div class="number">{rate:.1f}%</div><p class="small muted">图像 judge {ev_text(ev,"judge_pass")} · 代码执行 {ev_text(ev,"executed")}<br>{number(row["dataset_rows"])} 行 · {number(row["assistant_tokens"])} 回答 tokens · {number(row["step"])} 步</p></article>')
+    out.append('</div><p class="note">两组使用约 800 万回答 token 预算，混合组在本次 dev64 中多通过 3 题。数据数量与组成也不同，seed 43 未完成完整评测，尚不能将差异归因为稳定 TI 收益。</p>')
+    out.append('<div class="scroll"><table><thead><tr><th>训练设置</th><th>模型 / 数据行数</th><th>步骤 / 回答 tokens</th><th>最后一步 loss</th><th>dev 图像通过</th><th>检查点产物</th></tr></thead><tbody>')
+    for row in evidence['sft']+evidence['ratios']:
+        loss = f'{row["last_loss"]:.4f}' if row['last_loss'] is not None else '—'
+        checkpoint = 'adapter 已保留' if row['checkpoint_present'] else '未发现 adapter；曲线保留'
+        out.append(f'<tr><td>{esc(row["name"])}</td><td>{esc(row["model"])}<br><span class="muted">{number(row["dataset_rows"])} 行</span></td><td>{number(row["step"])} 步<br>{number(row["assistant_tokens"])} / {number(row["budget"])}</td><td>{loss}</td><td>{ev_text(row["evaluation"],"judge_pass")}</td><td>{checkpoint}</td></tr>')
+    out.append('</tbody></table></div><div class="grid2" style="margin-top:18px"><section class="panel"><div class="panel-title"><h3>8M token SFT 对照：训练 loss</h3></div>')
+    out.append(curve_svg(evidence['sft']))
+    out.append('<p class="small muted">横轴为实际回答 tokens；纵轴为最近 30 步平均 loss。不同训练数据的 loss 只用于观察训练过程。</p></section><section class="panel"><div class="panel-title"><h3>1M token TI 配比：训练 loss</h3></div>')
+    out.append(curve_svg(evidence['ratios']))
+    out.append('<p class="small muted">三个配置均覆盖 256 个配对任务，以 TI 答案替换部分 RFT 答案。</p></section></div>')
+    out.append('<details class="panel" id="training-config" style="margin-top:18px"><summary>实际训练参数与验证范围</summary><p class="small muted">Qwen3.8-27B · LoRA rank 16 / alpha 32 · 初始学习率 2e-5 · gradient accumulation 2 · 最大序列长度 8192 · 图像上限 262,144 pixels · assistant-only loss。两份 seed 42 adapter 的非零梯度和权重变化已有记录。seed 43 只保存了训练曲线，完整评测缺失。上述结果使用历史 MagicBrush dev64 与自建图像 judge。</p></details></section>')
+    out.append('<section id="ablations"><div class="section-head"><h2>已做的消融：TI 数据配比</h2><p>同一批 256 个配对任务 · 100 万回答 tokens</p></div><div class="scroll"><table><thead><tr><th>TI 样本行数占比</th><th>实际 TI token 占比</th><th>代码执行 / 64</th><th>图像 judge / 64</th></tr></thead><tbody>')
+    for row in evidence['ratios']:
+        frac = f'{100*row["ti_token_fraction"]:.1f}%' if row['ti_token_fraction'] is not None else '未知'
+        out.append(f'<tr><td>{100*row["ti_row_fraction"]:.0f}%</td><td>{frac}</td><td>{ev_text(row["evaluation"],"executed")}</td><td>{ev_text(row["evaluation"],"judge_pass")}</td></tr>')
+    out.append('</tbody></table></div><p class="note amber">本次短预算对照中，增加 TI 没有改善 dev64。该历史实验含已停用的 InstructPix2Pix 来源，且只评估 RFT/TI 都成功的配对任务；最终配比需在新筛选数据上重新验证。</p></section>')
+    out.append('<section id="rl-results"><div class="section-head"><h2>RL：真实更新与前后评测</h2><p>两次 GRPO smoke · 每次 3 个 optimizer updates</p></div><div class="scroll"><table><thead><tr><th>固定数值设置下的比较</th><th>解析 / 64</th><th>代码执行 / 64</th><th>图像 judge / 64</th></tr></thead><tbody>')
+    for row in evidence['deterministic']:
+        ev = row['evaluation']
+        out.append(f'<tr><td>{esc(row["name"])}</td><td>{ev_text(ev,"parsed")}</td><td>{ev_text(ev,"executed")}</td><td>{ev_text(ev,"judge_pass")}</td></tr>')
+    out.append('</tbody></table></div><p class="note">固定数值设置的复测中，SFT 起点 11/64，两次 RL smoke 均为 10/64。目前证据支持训练环完成真实更新，尚未显示稳定的 RL 质量提升。</p><div class="grid2">')
+    for row in evidence['rl_runs']:
+        out.append(f'<article class="panel"><span class="badge">RL seed {row["seed"]}</span><h3 style="margin:14px 0">{row["updates"]} 次真实更新</h3><p class="small muted">{row["groups"]} 组，每组 {row["group_size"]} 个样本 · 学习率 {row["lr"]} · KL 系数 {row["beta"]}<br>输出上限 {row["max_new_tokens"]} tokens · 冻结 reference 保持不变：{row["reference_unchanged"]}<br>最终 adapter：{"已保留" if row["checkpoint_present"] else "未发现文件"}</p></article>')
+    legacy = evidence['legacy_rl']
+    out.append(f'</div><details class="panel" id="legacy-rl" style="margin-top:18px"><summary>旧 greedy 推理的前后结果</summary><p class="small muted">严格对齐 {legacy["tasks"]} 个任务；旧测量为 SFT {legacy["pre_pass"]}/64 → RL {legacy["post_pass"]}/64，新增成功 {legacy.get("gained",0)} 个、丢失成功 {legacy.get("lost",0)} 个。这与固定数值复测差异较大，两次 smoke 的训练采样预算也不同，应保留全部结果并以复测为准分析稳定性。</p></details></section>')
+    rgb = evidence['rgb']
+    out.append('<section id="rgb-ablation"><div class="section-head"><h2>输入方式探索：额外 RGB 有增益吗？</h2><p>GPT-6.1-Sol · 128×128 配对验证集 · 64 题</p></div><div class="scroll"><table><thead><tr><th>输入</th><th>代码执行</th><th>图像 judge</th><th>平均报告输入 tokens</th><th>平均报告输出 tokens</th></tr></thead><tbody>')
+    for name, title in [('image_only', 'Image only'), ('image_rgb', 'Image + RGB')]:
+        row = rgb.get('modes', {}).get(name, {})
+        out.append(f'<tr><td>{title}</td><td>{row.get("executed","—")}/64</td><td>{row.get("passed","—")}/64</td><td>{row.get("mean_input_tokens",0):,.1f}</td><td>{row.get("mean_output_tokens",0):,.1f}</td></tr>')
+    out.append(f'</tbody></table></div><p class="note">净差 {rgb.get("net_gain_pp",0):.2f} 个百分点；配对 bootstrap 95% CI {rgb.get("paired_bootstrap_95ci_pp")}，McNemar p={rgb.get("mcnemar_exact_p",0):.3f}。目前未显示统计显著增益。该探索集包含 8 条中文样本，与当前纯英文主线分开报告；token 为 API 报告值。</p></section>')
+    return ''.join(out)
+
+
+def render(evidence):
+    esc = html.escape
+    core = evidence['core']
+    manifest = core['validation']
+    prep = '已冻结：100 MagicBrush dev + 100 Emu Edit validation' if manifest else '官方验证数据准备中；评测等待冻结清单'
+    out = ['<section id="training"><div class="section-head"><h2>SFT：loss 与编辑效果的趋势</h2><p>训练曝光量 → checkpoint → 同一验证集效果</p></div>']
+    out.append('<div class="grid2"><article class="panel"><h3>已有混合数据训练 loss</h3>')
+    out.append(curve_svg([evidence['sft'][1], evidence['sft'][3]]))
+    out.append('<p class="small muted">真实记录，30 步滑动平均。历史 8M 回答 token 预算不等于一个 epoch。</p></article><article class="panel"><h3>Checkpoint 编辑效果</h3><p class="note">新的学习曲线以 EditVal-200 为统一验证集，在 0.25 / 0.5 / 1 / 2 轮实际数据曝光附近测量；GPT-6.1-Sol 与 Qwen-Image 使用同一任务清单作 reference。</p>')
+    points = core['checkpoint_quality']
+    if points:
+        out.append('<table><tr><th>Checkpoint</th><th>已评分</th><th>严格通过</th></tr>')
+        for p in points:
+            out.append(f'<tr><td>{esc(p.get("name", ""))}</td><td>{p.get("judged",0)}/{p.get("scheduled",200)}</td><td>{p.get("image_pass",0)}</td></tr>')
+        out.append('</table>')
+    else:
+        out.append('<p class="small muted">新 checkpoint 曲线尚无完成测量。旧训练仅保留最终 seed 42 adapter，无法补测已缺失的中间 checkpoint。</p>')
+    out.append('</article></div><div class="scroll" style="margin-top:18px"><table><thead><tr><th>历史混合 SFT</th><th>优化样本次数 / 原数据行数</th><th>名义数据曝光</th><th>前 100 步 / 最后 100 步平均 loss</th></tr></thead><tbody>')
+    for row in [evidence['sft'][1], evidence['sft'][3]]:
+        a, b = row['previous100_loss'], row['last100_loss']
+        tail = f'{a:.4f} → {b:.4f}' if a is not None and b is not None else '未知'
+        out.append(f'<tr><td>{esc(row["name"])}</td><td>{row["nominal_sample_occurrences"]:,} / {row["dataset_rows"]:,}</td><td>{row["nominal_passes"]:.3f} 轮</td><td>{tail}</td></tr>')
+    out.append('</tbody></table></div><p class="small muted">名义曝光按 optimizer steps × accumulation / 原始行数计算；历史缺少完整样本覆盖记录，不能当作精确唯一覆盖。后续使用全部通过最终筛选的数据，显式记录样本 ID、跳过项和数据轮次。</p></section>')
+    out.append(f'<section id="editval"><div class="section-head"><h2>EditVal-200：学生距离 baseline 多远？</h2><p>{prep}</p></div><div class="scroll"><table><thead><tr><th>模型</th><th>已记录 / 200</th><th>已评分</th><th>严格通过</th><th>完整集通过率</th></tr></thead><tbody>')
+    for item in core['references']:
+        s = item['summary']; rate = s.get('overall_pass_rate')
+        out.append(f'<tr><td>{esc(item["name"])}</td><td>{s.get("recorded",0)} / 200</td><td>{s.get("judged",0)}</td><td>{s.get("image_pass",0) if s else "待测"}</td><td>{f"{100*rate:.1f}%" if rate is not None else "待完整评分"}</td></tr>')
+    out.append('</tbody></table></div><p class="note">相同 source bytes 与原始英文指令，一次 completion / 一张输出，无修复或 best-of-K。程序模型固定 source-first 和 6144 token 上限；图像模型固定 40 步与 seed 42。服务内部图像预处理与 reasoning 预算另行记录。四维 image judge 用于验证集选择，五套 test 的官方指标另表报告。</p></section>')
+    out.append('<section id="rl-results"><div class="section-head"><h2>RL：是否提高编辑效果？</h2><p>同一 SFT 起点 · SFT → RL 对比 continued-SFT</p></div><div class="grid2"><article class="panel"><h3>当前结论：尚无稳定增益</h3><p>两次历史 smoke 各 3 次真实 optimizer updates。在旧 64 题的固定推理复测中，SFT 11/64 → RL 10/64；只能证明训练更新能运行。</p></article><article class="panel"><h3>正式验证计划</h3><p>先跑 50 次真实更新，在 0 / 10 / 25 / 50 次更新测 EditVal；验证有改善且无明显退化后再扩至 100 / 200。记录奖励分布、零方差组、KL 和实际更新数，并用同起点的 continued-SFT 判断 RL 的额外收益。</p></article></div></section>')
+    archive = render_archive(evidence)
+    for old, new in [('training','archive-training'),('rl-results','archive-rl'),('ablations','archive-ablations'),('rgb-ablation','archive-rgb')]:
+        archive = archive.replace(f'id="{old}"', f'id="{new}"')
+    out.append('<details class="panel" style="margin-top:24px"><summary>历史探索归档：配比、RGB、旧验证与参数明细</summary>'+archive+'</details>')
+    return ''.join(out)
