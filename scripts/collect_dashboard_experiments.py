@@ -139,9 +139,11 @@ def collect():
             'checkpoint_quality': [read(p) for p in sorted(runs.glob('SFT-*/summary.json'))],
             'rl_quality': [read(p) for p in sorted(runs.glob('RL-*/summary.json'))]}
     base=ROOT/'benchmarks/five_suite_20261128'
+    audit_v3=base/'runs/sft_curve_data_audit_v3.json'
     audit_v2=base/'runs/sft_curve_data_audit_v2.json'
-    audit_log=lines(base/('runs/sft_curve_data_audit_v2.log'if audit_v2.exists()else'runs/sft_curve_data_audit_v1.log'))
-    core['training_data_audit']={'lifecycle':public_lifecycle(read(audit_v2)or read(base/'runs/sft_curve_data_audit_v1.json')),
+    active_audit=audit_v3 if audit_v3.exists()else audit_v2
+    audit_log=lines(active_audit.with_suffix('.log')if active_audit.exists()else base/'runs/sft_curve_data_audit_v1.log')
+    core['training_data_audit']={'lifecycle':public_lifecycle(read(active_audit)or read(base/'runs/sft_curve_data_audit_v1.json')),
                                  'progress':read(base/'sft_curve_data_v1/status.json')or(audit_log[-1]if audit_log else{})}
     progress=core['training_data_audit']['progress']
     safe_keys=['state','phase','input_rows','full_test_protection','full_test_coverage','elapsed_seconds','training_rows','final_frozen','training_started','workers']
