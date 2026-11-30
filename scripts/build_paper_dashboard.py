@@ -116,6 +116,10 @@ def build():
              'models': [], 'benchmark_cases': [], 'training_cases': []}
     state['experiments'] = collect_experiments()
     state['experiment_html'] = render_experiments(state['experiments'])
+    native_pixels = read(BASE / 'runs/native_pixel_metrics_v1/summary.json')
+    state['native_pixel_metrics'] = {key: native_pixels[key] for key in
+        ['updated', 'protocol', 'benchmark', 'scheduled', 'models', 'learned_metrics', 'comparison_scope']
+        if key in native_pixels}
     streaming = BASE / 'runs/official_teacher_benchmarks/summary_streaming.json'
     state['official_suite_results'] = read(streaming if streaming.exists() else BASE / 'runs/official_teacher_benchmarks/summary.json')
     glm_recovery = read(BASE / 'runs/official_teacher_benchmarks/glm_recovery_summary.json')
