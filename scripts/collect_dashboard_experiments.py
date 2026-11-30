@@ -139,12 +139,13 @@ def collect():
             'checkpoint_quality': [read(p) for p in sorted(runs.glob('SFT-*/summary.json'))],
             'rl_quality': [read(p) for p in sorted(runs.glob('RL-*/summary.json'))]}
     base=ROOT/'benchmarks/five_suite_20261128'
+    audit_v4=base/'runs/sft_curve_data_audit_v4.json'
     audit_v3=base/'runs/sft_curve_data_audit_v3.json'
     audit_v2=base/'runs/sft_curve_data_audit_v2.json'
-    active_audit=audit_v3 if audit_v3.exists()else audit_v2
+    active_audit=audit_v4 if audit_v4.exists()else audit_v3 if audit_v3.exists()else audit_v2
     audit_log=lines(active_audit.with_suffix('.log')if active_audit.exists()else base/'runs/sft_curve_data_audit_v1.log')
     core['training_data_audit']={'lifecycle':public_lifecycle(read(active_audit)or read(base/'runs/sft_curve_data_audit_v1.json')),
-                                 'progress':read(base/'sft_curve_data_v1/status.json')or(audit_log[-1]if audit_log else{})}
+                                 'progress':read(base/('sft_curve_data_v2' if active_audit==audit_v4 else 'sft_curve_data_v1')/'status.json')or(audit_log[-1]if audit_log else{})}
     progress=core['training_data_audit']['progress']
     safe_keys=['state','phase','input_rows','full_test_protection','full_test_coverage','elapsed_seconds','training_rows','final_frozen','training_started','workers','audit_version','durable_completed_rows']
     core['training_data_audit']['progress']={k:progress[k]for k in safe_keys if k in progress}
@@ -187,8 +188,9 @@ def collect():
             source=read(base/'runs/editval200_v1'/name/'checkpoint_source.json')
             quality.append({'name':name,**score,**{k:source.get(k)for k in ['step','dataset_passes','training_rows','training_data_sha256']}})
         core['checkpoint_quality']=sorted(quality,key=lambda row:row.get('step') or 0)
-    new_metrics=lines(base/'runs/core_sft_full_v1/train/metrics.jsonl')
-    launch=read(base/'runs/core_sft_full_v1/launch.json')
+    training_run='core_sft_full_v2' if (base/'runs/core_sft_full_v2/launch.json').exists() else 'core_sft_full_v1'
+    new_metrics=lines(base/'runs'/training_run/'train/metrics.jsonl')
+    launch=read(base/'runs'/training_run/'launch.json')
     core['long_sft']={'phase':launch.get('phase','not_started'),'training_rows':launch.get('training_rows'),
                       'planned_epochs':launch.get('planned_epochs'),'latest':{k:new_metrics[-1].get(k)for k in ['step','loss','supervised_tokens','dataset_passes','unique_sample_ids']}if new_metrics else{}}
     return {'checked': dt.datetime.now(dt.timezone.utc).isoformat(), 'sft': sft, 'ratios': ratios,
