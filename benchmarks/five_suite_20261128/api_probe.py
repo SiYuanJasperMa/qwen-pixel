@@ -87,7 +87,8 @@ def audit(code):
         raise ValueError('Program exceeds declared payload budget')
 
 def native_call(model, source, instruction, reference=None, *, max_output_tokens=8192,
-                image_first=False, system_message=None, prompt_template=None):
+                image_first=False, system_message=None, prompt_template=None, extra_images=None,
+                reasoning_effort='high'):
     credential = json.loads((Path.home() / '.trae/cli/auth.json').read_text())['trae']
     token = credential['access_token']
     if credential.get('credential_kind') != 'cloud_cli_jwt':
@@ -98,13 +99,18 @@ def native_call(model, source, instruction, reference=None, *, max_output_tokens
         'version': '0.214.1', 'x-agent-flag': '1', 'originator': 'codex_exec',
         'User-Agent': 'codex_exec/0.167.0'}
     request = {'model': 'traex/' + model, 'max_output_tokens': max_output_tokens,
-        'reasoning': {'effort': 'high'}, 'input': [
+        'reasoning': {'effort': reasoning_effort}, 'input': [
             {'role': 'system', 'content': [{'type': 'input_text', 'text': SYSTEM if system_message is None else system_message}]},
             {'role': 'user', 'content': [
                 {'type': 'input_text', 'text': (PROMPT if prompt_template is None else prompt_template).format(instruction=instruction)},
                 {'type': 'input_image', 'image_url': 'data:image/png;base64,' + base64.b64encode(source.read_bytes()).decode()}]}]}
     if image_first:
         request['input'][1]['content'].reverse()
+    for label, path in extra_images or []:
+        request['input'][1]['content'].extend([
+            {'type': 'input_text', 'text': label},
+            {'type': 'input_image', 'image_url': 'data:image/png;base64,' + base64.b64encode(Path(path).read_bytes()).decode()},
+        ])
     if reference is not None:
         request['input'][1]['content'].extend([
             {'type': 'input_text', 'text': 'The following image is a desired reference available only for constructing training supervision. The first image remains the source. The student and edit(image) runtime receive no reference. Use it to understand the desired edit, and keep the visible plan grounded in the source and instruction. Do not encode or reconstruct a target bitmap.'},
@@ -141,7 +147,7 @@ def native_call(model, source, instruction, reference=None, *, max_output_tokens
         raise RuntimeError('Incomplete model output: ' + str(finish))
     text = ''.join(chunks)
     return text, {'native_model': payload['model_name'], 'native_max_tokens': payload['max_tokens'],
-        'caller_max_output_tokens': max_output_tokens, 'reasoning_effort': 'high', 'finish_reason': finish,
+        'caller_max_output_tokens': max_output_tokens, 'reasoning_effort': reasoning_effort, 'finish_reason': finish,
         'usage': usage, 'metadata': metadata, 'elapsed_seconds': time.monotonic() - started}
 
 def one(model, task):

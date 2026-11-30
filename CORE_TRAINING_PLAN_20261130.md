@@ -41,3 +41,15 @@
 已有8×H20任务311e73228b27bad7本轮实测GPU均为空闲；现有A800任务继续正式benchmark。优先占用H20进行EditVal和checkpoint测量，训练与评测不抢同一卡。结果与缓存均放云盘；不复制大模型权重，检查引用路径真实可达。代码版本、模型/adapter哈希和运行配置必须记录，启动回执不等于模型加载或评测完成。
 
 网页只主展示SFT学习曲线、EditVal baseline/学生比较、RL增益验证；旧配比/RGB/旧64题表格收进折叠归档。没有完成的测量显示待测，不画假参考线。
+
+## 本轮执行补充（2026-11-30）
+
+EditVal-200 已冻结，task SHA-256 为`a03c2a5ab4eb8b7adf5c296ddc2bd81c6214dc39be2a1380d553dd0a8604e85a`。Emu官方validation两份文件共2022行，原生行split标记是`dev`，保留该原生字段并依据经过SHA校验的validation shard身份选取100行。GEdit官方英文tag范围606题、604 source groups、9 shards均已准备；英文指令里的其他语言引用文字按原文保留，不能被字符启发式排除。
+
+已有输出的评分发现两类真实基础设施/协议阻塞：GPT-5.5旧Modelhub接口部分请求返回下线错误；Qwen-Image原生网格可产生480×480，而source为500×500，旧差分检查直接拒绝不同尺寸。原始输出和旧分数保留。新增评分适配在source RGB画布上用Lanczos对齐输出、记录native尺寸与alignment；judge替代路线先做真实no-op与尺寸差异canary，验证成功后在独立版本统一补评分，不与旧judge混合排名。GPT-5.6-Sol只作为待验证judge候选，不新增到四个editing teacher baseline中。
+
+长SFT数据审核输入为22768行已质量筛选的旧快照与本轮冻结读取的1021行新增候选，共23789行；其他早期原始数据仍保留并待质量复核，不算被删除。`prepare_sft_curve_data.py` 正在检查完整五套test、全MagicBrush dev、全Emu validation及EditVal保护，执行精确27B processor预算、规范共同prompt、确定性双复跑、source画布与原图保持，再按原始字节stage到worker可见的云盘。最终行数以实际审核结果为准，未完成不能称最终合格或已训练。
+
+SFT trainer新增显式`--save-at-steps`，并记录累计优化样本次数、数据曝光与唯一sample IDs，完整恢复时从逐step日志重建覆盖；trainer源文件hash绑定continuation identity。训练仍待数据冻结，当前只有原生/旧adapter验证推理开始，长SFT与正式50步RL未启动。
+
+两图low reasoning的GPT-5.6-Sol judge在真实canary中拒绝no-op且完成尺寸差异评分，已开始EditVal独立v3补分。该版本统一judge并保留原生图像，先完成200题的实测；仍需官方指标和盲评复核支撑最终论文质量结论。SFT审核已由4workers恢复为16workers，每线程独立processor，保留已完成工作和完整行备份；失败执行只对同一程序作一次重试，不在成功图像中挑选。最终两次成功RGB必须完全一致。

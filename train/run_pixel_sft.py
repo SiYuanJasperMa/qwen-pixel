@@ -169,6 +169,7 @@ def train(args):
     if contract:
         stats['agent_contract'] = contract
     identity={'model':str(Path(args.model).resolve()),'data_sha256':file_hash(args.data),
+        'trainer_sha256':file_hash(__file__),
         'row_ids':[r['id']for r in rows],'label_policy':stats.get('label_policy',ONESHOT_VERSION),
         'torch_version':str(torch.__version__),'deterministic':torch.are_deterministic_algorithms_enabled(),
         'tf32':torch.backends.cuda.matmul.allow_tf32,
@@ -188,6 +189,11 @@ def train(args):
         stats['resumed_from_training_state']=str(args.resume_training_state)
         if first_step>args.steps:raise ValueError('Requested training was already completed.')
     start = time.time()
+    save_steps={int(s)for s in getattr(args,'save_at_steps','').split(',')if s.strip()}
+    seen_sample_ids=set()
+    if continuation:
+        prior_steps={r['step']:r for r in read_rows(existing_log)}
+        seen_sample_ids.update(sid for r in prior_steps.values()for sid in r.get('sample_ids',[]))
     for step in range(first_step, args.steps + 1):
         losses = []
         actions = []
@@ -250,6 +256,10 @@ def train(args):
                   'sample_ids':sample_ids,
                   'elapsed_seconds':past_elapsed+time.time()-start,'lr': optimizer.param_groups[0]['lr'],
                   'peak_memory_gib': torch.cuda.max_memory_allocated() / 2 ** 30}
+        seen_sample_ids.update(sample_ids)
+        record.update(optimized_sample_occurrences=step*args.accum,
+                      dataset_passes=step*args.accum/len(rows),
+                      unique_sample_ids=len(seen_sample_ids),dataset_rows=len(rows))
         log.write(json.dumps(record) + '\n')
         print(json.dumps(record), flush=True)
         if step == first_step:
@@ -274,7 +284,7 @@ def train(args):
             model.train()
         budget_reached = bool(budget and supervised_tokens >= budget)
         stop_requested=getattr(args,'stop_after_step',0)==step
-        if step % args.save_every == 0 or step == args.steps or budget_reached or stop_requested:
+        if step in save_steps or step % args.save_every == 0 or step == args.steps or budget_reached or stop_requested:
             checkpoint=dest/f'checkpoint-{step}'
             save(model,processor,checkpoint,args,step,stats)
             state_path=checkpoint/'training_state.pt'if getattr(args,'keep_checkpoint_training_state',False)else dest/'latest_training_state.pt'
@@ -356,6 +366,7 @@ def main():
     parser.add_argument('--lr', type=float, default=2e-4)
     parser.add_argument('--warmup', type=int, default=5)
     parser.add_argument('--save-every', type=int, default=50)
+    parser.add_argument('--save-at-steps',default='',help='Comma-separated checkpoint steps at fixed data exposure levels.')
     parser.add_argument('--eval-every', type=int, default=25)
     parser.add_argument('--eval-limit', type=int, default=8)
     parser.add_argument('--gradient-checkpointing', action='store_true')
@@ -382,6 +393,12 @@ def main():
     parser.add_argument('--agent-val-profile',choices=['rgb','clean_edit'],default='clean_edit')
     parser.add_argument('--agent-val-decode-policy',choices=['legacy','deterministic','fp32_state'],default='deterministic')
     args = parser.parse_args()
+    try:
+        save_steps=[int(s)for s in args.save_at_steps.split(',')if s.strip()]
+    except ValueError:
+        parser.error('--save-at-steps must contain integer steps')
+    if any(s<1 or s>args.steps for s in save_steps):
+        parser.error('--save-at-steps must lie in 1..steps')
     if args.agent_val_tasks and args.agent_val_every <= 0:
         parser.error('--agent-val-every must be positive for native editing validation.')
     train(args) if args.mode == 'train' else generate(args)

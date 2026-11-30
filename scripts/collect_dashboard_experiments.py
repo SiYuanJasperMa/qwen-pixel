@@ -128,12 +128,30 @@ def collect():
     editval = ROOT / 'benchmarks/five_suite_20261128/inputs/editval200_v1'
     runs = ROOT / 'benchmarks/five_suite_20261128/runs/editval200_v1'
     core = {'validation': read(editval / 'manifest.json'),
-            'preparation': read(ROOT / 'benchmarks/five_suite_20261128/runs/editval200_preparation_v2.json') or read(ROOT / 'benchmarks/five_suite_20261128/runs/editval200_preparation_v1.json'),
+            'preparation': read(ROOT / 'benchmarks/five_suite_20261128/runs/editval200_preparation_v3.json') or read(ROOT / 'benchmarks/five_suite_20261128/runs/editval200_preparation_v1.json'),
             'references': [{'name': name, 'summary': read(runs / name / 'summary.json'),
                             'ready': bool(read(runs / name / 'model_ready.json'))} for name in
                            ['GPT-6.1-Sol', 'Qwen-Image-2.1', 'Qwen3.8-27B', 'Qwen3.5-9B', 'Qwen-Pixel-SFT-27B']],
             'checkpoint_quality': [read(p) for p in sorted(runs.glob('SFT-*/summary.json'))],
             'rl_quality': [read(p) for p in sorted(runs.glob('RL-*/summary.json'))]}
+    base=ROOT/'benchmarks/five_suite_20261128'
+    audit_v2=base/'runs/sft_curve_data_audit_v2.json'
+    audit_log=lines(base/('runs/sft_curve_data_audit_v2.log'if audit_v2.exists()else'runs/sft_curve_data_audit_v1.log'))
+    core['training_data_audit']={'lifecycle':read(audit_v2)or read(base/'runs/sft_curve_data_audit_v1.json'),
+                                 'progress':read(base/'sft_curve_data_v1/status.json')or(audit_log[-1]if audit_log else{})}
+    core['judge_repair']={'modelhub_retired_errors_observed':True,
+                         'native_dimension_mismatch_observed':True,
+                         'canary':read(base/'runs/paper_judge_two_image_canary_v3.json'),
+                         'canary_passed':read(base/'runs/paper_judge_two_image_canary_v3/passed.json'),
+                         'scorer':read(base/'runs/editval_paper_scoring_v3.json')}
+    fresh_scores=read(base/'runs/paper_scores_v3/summary.json')
+    core['new_judge_scores']=fresh_scores
+    if fresh_scores:
+        for item in core['references']:
+            score=fresh_scores.get('suites',{}).get('editval',{}).get('models',{}).get(item['name'])
+            if score:
+                item['summary']=score
+                item['summary']['judge_protocol']=fresh_scores.get('judge_protocol')
     return {'checked': dt.datetime.now(dt.timezone.utc).isoformat(), 'sft': sft, 'ratios': ratios,
             'rl_runs': rl_runs, 'deterministic': deterministic, 'legacy_rl': legacy, 'rgb': rgb,
             'core': core,
@@ -228,7 +246,10 @@ def render(evidence):
         out.append('</table>')
     else:
         out.append('<p class="small muted">新 checkpoint 曲线尚无完成测量。旧训练仅保留最终 seed 42 adapter，无法补测已缺失的中间 checkpoint。</p>')
-    out.append('</article></div><div class="scroll" style="margin-top:18px"><table><thead><tr><th>历史混合 SFT</th><th>优化样本次数 / 原数据行数</th><th>名义数据曝光</th><th>前 100 步 / 最后 100 步平均 loss</th></tr></thead><tbody>')
+    out.append('</article></div>')
+    audit=core['training_data_audit'];progress=audit['progress'];state=audit['lifecycle'].get('status','未启动')
+    out.append(f'<p class="note">长 SFT 数据准备：{esc(state)}；当前审查输入 {progress.get("input_rows","待核验")} 行。逐行检查测试隔离、模型预算与确定性复跑，冻结前不计为已训练。原始库存完整保留。</p>')
+    out.append('<div class="scroll" style="margin-top:18px"><table><thead><tr><th>历史混合 SFT</th><th>优化样本次数 / 原数据行数</th><th>名义数据曝光</th><th>前 100 步 / 最后 100 步平均 loss</th></tr></thead><tbody>')
     for row in [evidence['sft'][1], evidence['sft'][3]]:
         a, b = row['previous100_loss'], row['last100_loss']
         tail = f'{a:.4f} → {b:.4f}' if a is not None and b is not None else '未知'
@@ -238,7 +259,12 @@ def render(evidence):
     for item in core['references']:
         s = item['summary']; rate = s.get('overall_pass_rate')
         out.append(f'<tr><td>{esc(item["name"])}</td><td>{s.get("recorded",0)} / 200</td><td>{s.get("judged",0)}</td><td>{s.get("image_pass",0) if s else "待测"}</td><td>{f"{100*rate:.1f}%" if rate is not None else "待完整评分"}</td></tr>')
-    out.append('</tbody></table></div><p class="note">相同 source bytes 与原始英文指令，一次 completion / 一张输出，无修复或 best-of-K。程序模型固定 source-first 和 6144 token 上限；图像模型固定 40 步与 seed 42。服务内部图像预处理与 reasoning 预算另行记录。四维 image judge 用于验证集选择，五套 test 的官方指标另表报告。</p></section>')
+    out.append('</tbody></table></div><p class="note">相同 source bytes 与原始英文指令，一次 completion / 一张输出，无修复或 best-of-K。程序模型固定 source-first 和 6144 token 上限；图像模型固定 40 步与 seed 42。服务内部图像预处理与 reasoning 预算另行记录。四维 image judge 用于验证集选择，五套 test 的官方指标另表报告。</p>')
+    if not core['new_judge_scores']:
+        out.append('<p class="note amber">评分修复中：已发现部分 GPT-5.5 Modelhub 下线错误，以及原生输出尺寸与原图不同造成的差分检查失败。保留已生成输出，新评测画布对齐与可用 judge 的检查通过后统一补评分；当前待评分不能当作模型失败，新旧 judge 结果分开。</p>')
+    else:
+        out.append(f'<p class="small muted">统一补评分协议：{esc(core["new_judge_scores"].get("judge_protocol",""))}；原始输出保留，必要时只在评分阶段将输出对齐到原图画布。</p>')
+    out.append('</section>')
     out.append('<section id="rl-results"><div class="section-head"><h2>RL：是否提高编辑效果？</h2><p>同一 SFT 起点 · SFT → RL 对比 continued-SFT</p></div><div class="grid2"><article class="panel"><h3>当前结论：尚无稳定增益</h3><p>两次历史 smoke 各 3 次真实 optimizer updates。在旧 64 题的固定推理复测中，SFT 11/64 → RL 10/64；只能证明训练更新能运行。</p></article><article class="panel"><h3>正式验证计划</h3><p>先跑 50 次真实更新，在 0 / 10 / 25 / 50 次更新测 EditVal；验证有改善且无明显退化后再扩至 100 / 200。记录奖励分布、零方差组、KL 和实际更新数，并用同起点的 continued-SFT 判断 RL 的额外收益。</p></article></div></section>')
     archive = render_archive(evidence)
     for old, new in [('training','archive-training'),('rl-results','archive-rl'),('ablations','archive-ablations'),('rgb-ablation','archive-rgb')]:

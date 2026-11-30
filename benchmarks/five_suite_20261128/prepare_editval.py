@@ -149,11 +149,13 @@ def main():
     for path in paths:
         for batch in pq.ParquetFile(path).iter_batches(batch_size=64, columns=['instruction','task','split','idx','hash']):
             for row in batch.to_pylist():
-                if row['split'] not in ('validation', 'val'): raise ValueError('Emu row is not official validation')
+                # The pinned official validation parquet labels its rows "dev".
+                # Trust the verified shard identity, and retain the native row label.
+                if row['split'] not in ('validation', 'val', 'dev'): raise ValueError('Emu row is not official validation')
                 candidates.append({'id': 'editval_emu_validation_' + str(row['idx']), 'benchmark': 'Emu Edit',
                     'split': 'validation', 'source_group': 'emu_source/' + str(row['hash']), 'edit_type': row['task'],
                     'instruction': row['instruction'], 'official_repo': emu['repo'], 'official_revision': emu['revision'],
-                    '_idx': row['idx']})
+                    'official_row_split': row['split'], '_idx': row['idx']})
     selected_emu = balanced(candidates, 100)
     by_idx = {r['_idx']: r for r in selected_emu}
     if len(by_idx) != 100: raise ValueError('Duplicate Emu idx')
