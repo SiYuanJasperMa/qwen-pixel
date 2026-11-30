@@ -129,6 +129,21 @@ def build():
                 'mean_clip_i':sum(r['metrics']['clip_i'] for r in valid)/len(valid) if valid else None,
                 'mean_dino':sum(r['metrics']['dino'] for r in valid)/len(valid) if valid else None}
     state['magicbrush_learned_metrics'] = learned_public
+    clip_text_root = BASE / 'runs/magicbrush_clip_t_scores_v1'
+    clip_text = read(clip_text_root / 'summary.json') or read(clip_text_root / 'identity.json')
+    clip_text_public = {key:clip_text[key] for key in ['protocol','benchmark','scheduled','empty_caption_count'] if key in clip_text}
+    clip_text_public['models'] = {}
+    if clip_text.get('protocol') == 'magicbrush_original_local_caption_clip_t_v1':
+        for model in MODELS:
+            results = [read(p) for p in (clip_text_root / model).glob('*.json')]
+            valid = [r for r in results if r.get('status') == 'computed']
+            clip_text_public['models'][model] = {'scheduled':1053,'computed':len(valid),
+                'output_unavailable':sum(r.get('status')=='output_unavailable' for r in results),
+                'image_features_pending':sum(r.get('status')=='image_features_pending' for r in results),
+                'mean_clip_t':sum(r['clip_t'] for r in valid)/len(valid) if valid else None,
+                'mean_oracle':sum(r['oracle_clip_t'] for r in valid)/len(valid) if valid else None,
+                'empty_caption_cases_computed':sum(r['empty_original_caption'] for r in valid)}
+    state['magicbrush_clip_t_metrics'] = clip_text_public
     metric_assets = read(BASE / 'training_assets/metric_models/verified_manifest.json')
     state['official_metric_assets'] = {key: metric_assets[key] for key in ['status','updated','total_bytes'] if key in metric_assets}
     state['experiments'] = collect_experiments()
