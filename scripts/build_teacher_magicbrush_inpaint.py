@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / 'qwen_pixel'))
 from build_teacher_multi import (  # noqa: E402
     PARQUET, SYSTEM, call_gpt55, metrics, parse_json, save_resized, traex_key)
 from pixel.teacher_api import judge_edit, make_client  # noqa: E402
+from pixel.execution_capacity import execution_slot,native_environment,EXECUTION_ENVIRONMENT
 
 TRAEX_URL = 'http://127.0.0.1:9584/v1/responses'
 
@@ -117,6 +118,7 @@ random.seed(0)
 import numpy as np
 np.random.seed(0)
 import cv2
+cv2.setNumThreads(1)
 from PIL import Image, ImageOps, ImageDraw, ImageFilter
 def load_image(path): return Image.open(path).convert("RGB")
 def save_image(image, path): image.save(path)
@@ -149,17 +151,21 @@ def run_code(code, source_path, out_path, timeout=60):
             '    out.save("output.png")\n'
         )
         try:
-            result = subprocess.run([sys.executable, str(script)], cwd=tmp, text=True,
-                                    capture_output=True, timeout=timeout)
+            with execution_slot() as queue_s:
+                execution_start=time.monotonic()
+                result = subprocess.run([sys.executable, str(script)], cwd=tmp, text=True,
+                                        capture_output=True, timeout=timeout,env=native_environment())
         except subprocess.TimeoutExpired:
-            return {'status': 'timeout', 'error': 'timeout', 'output': None}
+            return {'status': 'timeout', 'error': 'timeout', 'output': None,'execution_environment':EXECUTION_ENVIRONMENT}
         if result.returncode != 0:
             return {'status': 'failed', 'error': (result.stderr or '')[-800:], 'output': None}
         if not (tmp / 'output.png').exists():
             return {'status': 'failed', 'error': 'no output.png', 'output': None}
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes((tmp / 'output.png').read_bytes())
-        return {'status': 'passed', 'error': '', 'output': str(out_path)}
+        return {'status': 'passed', 'error': '', 'output': str(out_path),
+                'execution_environment':EXECUTION_ENVIRONMENT,'execution_queue_seconds':queue_s,
+                'execution_runtime_seconds':time.monotonic()-execution_start}
 
 
 def process_row(row, out, key, repair_attempts=2, backend='gpt61'):

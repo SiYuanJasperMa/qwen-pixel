@@ -114,6 +114,10 @@ def build():
              'teachers': {k: dict(v) for k, v in teachers.items()},
              'sources': {k: dict(v) for k, v in sources.items()}, 'history': history,
              'models': [], 'benchmark_cases': [], 'training_cases': []}
+    frozen_training = read(BASE / 'sft_curve_data_v2/manifest.json')
+    if frozen_training.get('final_frozen') and frozen_training.get('all_tests_protected'):
+        state['production']['final_qualified'] = frozen_training.get('fresh_qualified_rows', 0)
+        state['frozen_training_rows'] = frozen_training.get('training_rows')
     learned_root = BASE / 'runs/magicbrush_learned_scores_v1'
     learned = read(learned_root / 'summary.json') or read(learned_root / 'identity.json')
     learned_public = {key: learned[key] for key in ['protocol','benchmark','scheduled','clip_t'] if key in learned}

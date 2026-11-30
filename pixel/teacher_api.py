@@ -37,9 +37,17 @@ def make_client():
 
 
 def image_block(path):
-    payload = base64.b64encode(Path(path).read_bytes()).decode()
     with Image.open(path) as im:
-        mime = Image.MIME.get(im.format, 'image/png')
+        if im.mode == 'RGBA':
+            # Match the declared RGB evaluation canvas without a duplicate file.
+            white = Image.new('RGBA', im.size, (255, 255, 255, 255))
+            rgb = Image.alpha_composite(white, im).convert('RGB')
+            stream = io.BytesIO()
+            rgb.save(stream, format='PNG')
+            raw, mime = stream.getvalue(), 'image/png'
+        else:
+            raw, mime = Path(path).read_bytes(), Image.MIME.get(im.format, 'image/png')
+    payload = base64.b64encode(raw).decode()
     return {'type': 'image_url', 'image_url': {'url': 'data:' + mime + ';base64,' + payload}}
 
 

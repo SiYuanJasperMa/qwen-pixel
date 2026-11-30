@@ -139,7 +139,8 @@ def collect():
             'checkpoint_quality': [read(p) for p in sorted(runs.glob('SFT-*/summary.json'))],
             'rl_quality': [read(p) for p in sorted(runs.glob('RL-*/summary.json'))]}
     base=ROOT/'benchmarks/five_suite_20261128'
-    audit_v4=base/'runs/sft_curve_data_audit_v4.json'
+    audit_v4=base/'runs/sft_curve_data_audit_v4_retry1.json'
+    if not audit_v4.exists():audit_v4=base/'runs/sft_curve_data_audit_v4.json'
     audit_v3=base/'runs/sft_curve_data_audit_v3.json'
     audit_v2=base/'runs/sft_curve_data_audit_v2.json'
     active_audit=audit_v4 if audit_v4.exists()else audit_v3 if audit_v3.exists()else audit_v2
@@ -188,7 +189,8 @@ def collect():
             source=read(base/'runs/editval200_v1'/name/'checkpoint_source.json')
             quality.append({'name':name,**score,**{k:source.get(k)for k in ['step','dataset_passes','training_rows','training_data_sha256']}})
         core['checkpoint_quality']=sorted(quality,key=lambda row:row.get('step') or 0)
-    training_run='core_sft_full_v2' if (base/'runs/core_sft_full_v2/launch.json').exists() else 'core_sft_full_v1'
+    training_run=next((name for name in ['core_sft_full_v3','core_sft_full_v2','core_sft_full_v1']
+                      if (base/'runs'/name/'launch.json').exists()),'core_sft_full_v1')
     new_metrics=lines(base/'runs'/training_run/'train/metrics.jsonl')
     launch=read(base/'runs'/training_run/'launch.json')
     core['long_sft']={'phase':launch.get('phase','not_started'),'training_rows':launch.get('training_rows'),

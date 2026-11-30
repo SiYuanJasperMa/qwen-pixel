@@ -17,9 +17,10 @@ def save(path,value):
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--project',type=Path,required=True);p.add_argument('--code-commit',required=True)
-    p.add_argument('--gpu',type=int,default=4);p.add_argument('--eval-gpu',type=int,default=5);args=p.parse_args()
+    p.add_argument('--gpu',type=int,default=4);p.add_argument('--eval-gpu',type=int,default=5)
+    p.add_argument('--output-run',default='core_sft_full_v3');args=p.parse_args()
     repo=Path(__file__).resolve().parents[2];base=args.project/'benchmarks/five_suite_20261128'
-    output=base/'runs/core_sft_full_v2';receipt=output/'launch.json'
+    output=base/'runs'/args.output_run;receipt=output/'launch.json'
     if receipt.exists():raise ValueError('Existing training launch receipt; inspect before restarting')
     actual=subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
     if actual!=args.code_commit:raise ValueError('Immutable code checkout differs from launch commit')
