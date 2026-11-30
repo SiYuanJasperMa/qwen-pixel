@@ -114,6 +114,21 @@ def build():
              'teachers': {k: dict(v) for k, v in teachers.items()},
              'sources': {k: dict(v) for k, v in sources.items()}, 'history': history,
              'models': [], 'benchmark_cases': [], 'training_cases': []}
+    learned_root = BASE / 'runs/magicbrush_learned_scores_v1'
+    learned = read(learned_root / 'summary.json') or read(learned_root / 'identity.json')
+    learned_public = {key: learned[key] for key in ['protocol','benchmark','scheduled','clip_t'] if key in learned}
+    learned_public['models'] = {}
+    if learned.get('protocol') == 'magicbrush_original_clip_i_dino_v1':
+        for model in ['Qwen-Image-2.1','GPT-6.1-Sol']:
+            results = [read(p) for p in (learned_root / model).glob('*.json')]
+            valid = [r for r in results if r.get('status') == 'computed']
+            learned_public['models'][model] = {'scheduled':1053,'computed':len(valid),
+                'output_unavailable':sum(r.get('status')=='output_unavailable' for r in results),
+                'metric_pending':sum(r.get('status')=='metric_pending' for r in results),
+                'metric_unrecorded':1053-len(results),
+                'mean_clip_i':sum(r['metrics']['clip_i'] for r in valid)/len(valid) if valid else None,
+                'mean_dino':sum(r['metrics']['dino'] for r in valid)/len(valid) if valid else None}
+    state['magicbrush_learned_metrics'] = learned_public
     metric_assets = read(BASE / 'training_assets/metric_models/verified_manifest.json')
     state['official_metric_assets'] = {key: metric_assets[key] for key in ['status','updated','total_bytes'] if key in metric_assets}
     state['experiments'] = collect_experiments()
