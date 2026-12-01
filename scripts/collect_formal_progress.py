@@ -38,6 +38,8 @@ def verdict(task, generation, score, folder):
     if (generation.get('source_sha256') != task['source_sha256'] or
             generation.get('instruction') != task['instruction']):
         return 'identity_pending'
+    if generation.get('status') == 'reserved_parallel_generation' and generation.get('parallel_manifest_sha256'):
+        return 'generation_pending'
     if score and (score.get('source_sha256') != task['source_sha256'] or
                   score.get('instruction') != task['instruction'] or
                   score.get('judge_protocol') != PROTOCOL):

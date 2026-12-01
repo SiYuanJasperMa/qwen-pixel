@@ -24,6 +24,8 @@ def classify(task,generation,score,case_folder=None):
     if not generation:return {'status':'generation_pending'}
     if generation.get('source_sha256')!=task['source_sha256']or generation.get('instruction')!=task['instruction']:
         raise ValueError('Generation does not match frozen case '+task['id'])
+    if generation.get('status')=='reserved_parallel_generation'and generation.get('parallel_manifest_sha256'):
+        return {'status':'generation_pending','reason':'disjoint evaluation shard reserved; no model reply yet'}
     if score.get('status')=='judged':
         if score['source_sha256']!=task['source_sha256']:raise ValueError('Scored source mismatch')
         return {'status':'judged','image_pass':score['image_pass'],'mean_score':score['mean_score'],
@@ -92,10 +94,10 @@ def main():
                 # Recovering a transport case can create a new output. Preserve the
                 # old unavailable record and let the scorer consume that output.
                 if verdict['status']=='score_pending'and score.get('status')=='output_unavailable':
-                    old=SCORES/'editval'/model/(task['id']+'.json')
+                    old=score_root/'editval'/model/(task['id']+'.json')
                     archive=old.parent/'unavailable_history'/old.name
                     archive.parent.mkdir(exist_ok=True)
-                    if not archive.exists():old.rename(archive)
+                    if old.exists()and not archive.exists():old.rename(archive)
             graded=[r for r in rows if r['status']=='judged']
             failed=sum(r['status']=='method_failure'for r in rows)
             budget_failed=sum(r['status']=='execution_budget_failure'for r in rows)
