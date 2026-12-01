@@ -208,7 +208,7 @@ def build():
         ['updated', 'protocol', 'benchmark', 'scheduled', 'models', 'comparison_scope', 'overall_scope']
         if key in imgedit_native}
     imgedit_api = read(BASE / 'runs/imgedit_glm54_metrics_v1/summary.json')
-    imgedit_statistics = read(BASE / 'runs/imgedit_glm54_statistics_v1.json')
+    imgedit_statistics = read(BASE / 'runs/imgedit_glm54_statistics_v2.json') or read(BASE / 'runs/imgedit_glm54_statistics_v1.json')
     if (imgedit_statistics.get('status') == 'passed'
             and imgedit_statistics.get('protocol') == imgedit_api.get('protocol')
             and imgedit_statistics.get('updated', 0) >= imgedit_api.get('updated', 0)):
@@ -234,6 +234,14 @@ def build():
         'received_bytes': sum(row.get('bytes', 0) for row in gedit_rows),
         'total_bytes': gedit_download.get('total_bytes'),
         'official_scoring_complete': False}
+    gedit_ready = read(BASE / 'runs/gedit_awq_metrics_v1/model_ready.json')
+    gedit_canary = read(BASE / 'runs/gedit_awq_canary_v2/passed.json')
+    state['gedit_official_evaluator']['model_loaded'] = gedit_ready.get('model_loaded', False)
+    state['gedit_official_evaluator']['canary_passed'] = gedit_canary.get('status') == 'passed'
+    gedit_scores = read(BASE / 'runs/gedit_awq_metrics_v1/summary.json')
+    state['gedit_awq_metrics'] = {key: gedit_scores[key] for key in
+        ['updated', 'protocol', 'tasks_sha256', 'scheduled', 'source_groups', 'models', 'comparison_scope']
+        if key in gedit_scores}
     imgedit_schema = read(BASE / 'runs/imgedit_native_schema_audit_v1.json')
     if imgedit_schema.get('status') == 'passed':
         state['imgedit_native_schema'] = {key: imgedit_schema[key] for key in

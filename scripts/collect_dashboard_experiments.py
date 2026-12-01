@@ -201,6 +201,15 @@ def collect():
     core['long_sft']['curve'] = [[new_metrics[i]['supervised_tokens'],
         sum(r['loss'] for r in new_metrics[max(0, i-29):i+1]) / len(new_metrics[max(0, i-29):i+1])]
         for i in sorted(set([*range(0, len(new_metrics), 10), len(new_metrics)-1])) if i >= 0]
+    core['parallel_checkpoint_evaluations'] = []
+    for manifest in (base / 'runs/editval_parallel_v1').glob('*/attempt_*/inputs/manifest.json'):
+        partition = read(manifest)
+        directory = manifest.parent.parent
+        ready = read(directory / 'generated/model_ready.json')
+        core['parallel_checkpoint_evaluations'].append({'name': manifest.parents[2].name,
+            'gpu': partition.get('gpu'), 'scheduled': partition.get('scheduled'),
+            'recorded': len(list((directory / 'generated/cases').glob('*/result.json'))),
+            'model_loaded': bool(ready), 'lifecycle': public_lifecycle(read(directory / 'worker_lifecycle.json'))})
     return {'checked': dt.datetime.now(dt.timezone.utc).isoformat(), 'sft': sft, 'ratios': ratios,
             'rl_runs': rl_runs, 'deterministic': deterministic, 'legacy_rl': legacy, 'rgb': rgb,
             'core': core,
@@ -293,7 +302,7 @@ def render(evidence):
     out.append('<p class="small muted">横轴为实际 assistant tokens，纵轴为最近 30 步平均 loss。计划完整两轮；编辑质量由相同验证集测量，初期 loss 不能单独证明效果改善。</p></article><article class="panel"><h3>Checkpoint 编辑效果</h3><p class="note">新的学习曲线以 EditVal-200 为统一验证集，在 0.25 / 0.5 / 1 / 2 轮实际数据曝光附近测量；GPT-6.1-Sol 与 Qwen-Image 使用同一任务清单作 reference。</p>')
     points = core['checkpoint_quality']
     if points:
-        out.append('<table><tr><th>Checkpoint / 曝光轮次</th><th>已保存 / 200</th><th>图像已评分</th><th>程序错误 / 预算失败</th><th>严格通过 / 完整集</th></tr>')
+        out.append('<table><tr><th>Checkpoint / 曝光轮次</th><th>已保存 / 200</th><th>图像已评分</th><th>响应/程序失败 / 执行预算失败</th><th>严格通过 / 完整集</th></tr>')
         for p in points:
             rate = p.get('overall_pass_rate')
             outcome = f'{p.get("image_pass",0)} / 200 · {100*rate:.1f}%' if rate is not None else f'{p.get("image_pass",0)} 个已通过 · 待完整评分'
@@ -302,12 +311,15 @@ def render(evidence):
     else:
         out.append('<p class="small muted">新 checkpoint 曲线尚无完成测量。旧训练仅保留最终 seed 42 adapter，无法补测已缺失的中间 checkpoint。</p>')
     out.append('</article></div>')
+    for parallel in core.get('parallel_checkpoint_evaluations', []):
+        phase = '模型已加载' if parallel['model_loaded'] else '等待模型加载'
+        out.append(f'<p class="small muted">并行验证 · GPU {parallel["gpu"]} · {esc(phase)} · 实际保存 {parallel["recorded"]} / {parallel["scheduled"]} 题。与原 GPU 的任务不相交；分配记录不计作模型回答，预算和 decoder 保持一致。</p>')
     audit=core['training_data_audit'];progress=audit['progress'];state=audit['lifecycle'].get('status','未启动')
     out.append(f'<p class="note">长 SFT 数据准备：{esc(state)}；当前审查输入 {progress.get("input_rows","待核验")} 行。逐行检查测试隔离、模型预算与确定性复跑，冻结前不计为已训练。原始库存完整保留。</p>')
     long=core['long_sft']
     out.append(f'<p class="small muted">长训练阶段：{esc(long["phase"])}；实际训练 step：{long["latest"].get("step","尚未开始")}。检查点评测使用独立 GPU，图像统一在 CPU 侧评分。</p>')
     out.append('</section>')
-    out.append(f'<section id="editval"><div class="section-head"><h2>EditVal-200：学生距离 baseline 多远？</h2><p>{prep}</p></div><div class="scroll"><table><thead><tr><th>模型</th><th>已记录 / 200</th><th>已评分</th><th>程序错误 / 预算失败</th><th>严格通过</th><th>完整集通过率</th></tr></thead><tbody>')
+    out.append(f'<section id="editval"><div class="section-head"><h2>EditVal-200：学生距离 baseline 多远？</h2><p>{prep}</p></div><div class="scroll"><table><thead><tr><th>模型</th><th>已记录 / 200</th><th>已评分</th><th>响应/程序失败 / 执行预算失败</th><th>严格通过</th><th>完整集通过率</th></tr></thead><tbody>')
     for item in core['references']:
         s = item['summary']; rate = s.get('overall_pass_rate')
         out.append(f'<tr><td>{esc(item["name"])}</td><td>{s.get("recorded",0)} / 200</td><td>{s.get("judged",0)}</td><td>{s.get("method_failures",0)} / {s.get("execution_budget_failures",0)}</td><td>{s.get("image_pass",0) if s else "待测"}</td><td>{f"{100*rate:.1f}%" if rate is not None else "待完整评分"}</td></tr>')
