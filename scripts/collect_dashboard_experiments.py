@@ -187,7 +187,11 @@ def collect():
     live_snapshot=read(base/'runs/paper_scores_v3/live_snapshot_summary.json')
     if live_snapshot.get('updated',0)>reconciled.get('updated',0):reconciled=live_snapshot
     verified_protocol=read(base/'runs/paper_scores_v3/reconciled_v2_summary.json')
-    if verified_protocol.get('updated',0)>reconciled.get('updated',0):reconciled=verified_protocol
+    # A newer generation-only preview can count reserved cases as answers.
+    # Prefer the verifier that distinguishes reservations and completed replies.
+    if (verified_protocol.get('judge_protocol') == 'paper_gpt56sol_two_image_low_v3'
+            and verified_protocol.get('reconciler_sha256')):
+        reconciled = verified_protocol
     fresh_scores=reconciled or read(base/'runs/paper_scores_v3/summary.json')
     if fresh_scores and not reconciled:
         # The scorer may be inside a long batch. Read completed per-case files
