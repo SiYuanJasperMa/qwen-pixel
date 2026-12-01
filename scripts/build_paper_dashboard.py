@@ -72,13 +72,32 @@ def build():
     status = read(production / 'status.json')
     growth = BASE / 'sft_production_v4'
     growth_status = read(growth / 'status.json')
+    failed_parallel_growth = BASE / 'sft_production_v4_gpt61_parallel_v1'
+    authenticated_growth = BASE / 'sft_production_v4_gpt61_authenticated_v3'
+    parallel_growth = authenticated_growth if authenticated_growth.exists() else failed_parallel_growth
+    parallel_status = read(parallel_growth / 'status.json')
+    if (parallel_growth == failed_parallel_growth
+            and read(BASE / 'runs/data_gpt61_portable_failure_readback_cycle16.json').get('api_requests_sent') == 0):
+        parallel_status = {}
+    parallel_lifecycle_name = ('data_production_v4_gpt61_authenticated_growth_v3.json'
+                               if (BASE / 'runs/data_production_v4_gpt61_authenticated_growth_v3.json').exists()
+                               else 'data_production_v4_gpt61_authenticated_canary_v3.json'
+                               if authenticated_growth.exists()
+                               else 'data_production_v4_gpt61_portable_v2.json'
+                               if (BASE / 'runs/data_production_v4_gpt61_portable_v2.json').exists()
+                               else 'data_production_v4_gpt61_parallel_v1.json')
     lifecycle_name = 'data_recovery_20261129.json'
-    if growth_status:
-        status = {**growth_status,
-                  'attempted_responses': status.get('attempted_responses', 0) + growth_status.get('attempted_responses', 0)}
-        lifecycle_name = 'data_production_v4_growth64_v1.json'
+    growth_runs = [(growth_status, 'data_production_v4_growth64_v1.json'),
+                   (parallel_status, parallel_lifecycle_name)]
+    growth_runs = [(s, name) for s, name in growth_runs if s]
+    if growth_runs:
+        newest, lifecycle_name = max(growth_runs, key=lambda item: item[0].get('updated', 0))
+        status = {**newest,
+                  'attempted_responses': status.get('attempted_responses', 0) + sum(s.get('attempted_responses', 0) for s, _ in growth_runs),
+                  'workers': sum(s.get('workers', 0) for s, name in growth_runs
+                                 if read(BASE / 'runs' / name).get('status') in ['starting', 'running'])}
     rows = []
-    for directory in [production, growth]:
+    for directory in [production, growth, failed_parallel_growth, authenticated_growth]:
         candidates = directory / 'sft_candidates.jsonl'
         if not candidates.exists():
             continue
@@ -114,6 +133,14 @@ def build():
             alive = b'produce_paper_data.py' in command or b'produce_paper_data_v4.py' in command
         except (FileNotFoundError, PermissionError):
             pass
+    if lifecycle_name == parallel_lifecycle_name and parallel_status:
+        # The producer PID belongs to the H20 pod, not this publisher's host.
+        # Only a recent direct pod process readback can validate it here.
+        remote = read(BASE / 'runs/data_gpt61_parallel_live_readback.json')
+        alive = (True if remote.get('producer_pid') == pid
+                 and remote.get('command_sha256') == lifecycle.get('command_sha256')
+                 and remote.get('process_identity_verified') is True
+                 and now.timestamp() - remote.get('checked_utc', 0) < 600 else None)
     fresh = now.timestamp() - status.get('updated', 0) < 600
     active = alive is True and fresh and status.get('state') == 'running'
     state = {'updated': now.isoformat(), 'production_updated': status.get('updated'),

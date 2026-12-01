@@ -89,7 +89,9 @@ def audit(code):
 def native_call(model, source, instruction, reference=None, *, max_output_tokens=8192,
                 image_first=False, system_message=None, prompt_template=None, extra_images=None,
                 reasoning_effort='high'):
-    credential = json.loads((Path.home() / '.trae/cli/auth.json').read_text())['trae']
+    auth_path = Path(os.environ.get('QWEN_PIXEL_API_AUTH_PATH',
+                                   str(Path.home() / '.trae/cli/auth.json')))
+    credential = json.loads(auth_path.read_text())['trae']
     token = credential['access_token']
     if credential.get('credential_kind') != 'cloud_cli_jwt':
         raise RuntimeError('Configured raw-chat authentication kind is not supported')
