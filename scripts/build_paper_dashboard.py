@@ -207,6 +207,10 @@ def build():
     state['imgedit_native_metrics'] = {key: imgedit_native[key] for key in
         ['updated', 'protocol', 'benchmark', 'scheduled', 'models', 'comparison_scope', 'overall_scope']
         if key in imgedit_native}
+    imgedit_schema = read(BASE / 'runs/imgedit_native_schema_audit_v1.json')
+    if imgedit_schema.get('status') == 'passed':
+        state['imgedit_native_schema'] = {key: imgedit_schema[key] for key in
+            ['checked', 'scheduled', 'scope', 'models']}
     magic_pixels = read(BASE / 'runs/magicbrush_pixel_metrics_v1/summary.json')
     state['magicbrush_pixel_metrics'] = {key: magic_pixels[key] for key in
         ['updated', 'protocol', 'benchmark', 'scheduled', 'models', 'setting', 'learned_metrics']
