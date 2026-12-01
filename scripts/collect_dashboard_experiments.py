@@ -159,6 +159,8 @@ def collect():
     reconciled=read(base/'runs/paper_scores_v3/reconciled_summary.json')
     live_snapshot=read(base/'runs/paper_scores_v3/live_snapshot_summary.json')
     if live_snapshot.get('updated',0)>reconciled.get('updated',0):reconciled=live_snapshot
+    verified_protocol=read(base/'runs/paper_scores_v3/reconciled_v2_summary.json')
+    if verified_protocol.get('updated',0)>reconciled.get('updated',0):reconciled=verified_protocol
     fresh_scores=reconciled or read(base/'runs/paper_scores_v3/summary.json')
     if fresh_scores and not reconciled:
         # The scorer may be inside a long batch. Read completed per-case files
@@ -303,11 +305,12 @@ def render(evidence):
     long=core['long_sft']
     out.append(f'<p class="small muted">长训练阶段：{esc(long["phase"])}；实际训练 step：{long["latest"].get("step","尚未开始")}。检查点评测使用独立 GPU，图像统一在 CPU 侧评分。</p>')
     out.append('</section>')
-    out.append(f'<section id="editval"><div class="section-head"><h2>EditVal-200：学生距离 baseline 多远？</h2><p>{prep}</p></div><div class="scroll"><table><thead><tr><th>模型</th><th>已记录 / 200</th><th>已评分</th><th>严格通过</th><th>完整集通过率</th></tr></thead><tbody>')
+    out.append(f'<section id="editval"><div class="section-head"><h2>EditVal-200：学生距离 baseline 多远？</h2><p>{prep}</p></div><div class="scroll"><table><thead><tr><th>模型</th><th>已记录 / 200</th><th>已评分</th><th>程序错误 / 预算失败</th><th>严格通过</th><th>完整集通过率</th></tr></thead><tbody>')
     for item in core['references']:
         s = item['summary']; rate = s.get('overall_pass_rate')
-        out.append(f'<tr><td>{esc(item["name"])}</td><td>{s.get("recorded",0)} / 200</td><td>{s.get("judged",0)}</td><td>{s.get("image_pass",0) if s else "待测"}</td><td>{f"{100*rate:.1f}%" if rate is not None else "待完整评分"}</td></tr>')
+        out.append(f'<tr><td>{esc(item["name"])}</td><td>{s.get("recorded",0)} / 200</td><td>{s.get("judged",0)}</td><td>{s.get("method_failures",0)} / {s.get("execution_budget_failures",0)}</td><td>{s.get("image_pass",0) if s else "待测"}</td><td>{f"{100*rate:.1f}%" if rate is not None else "待完整评分"}</td></tr>')
     out.append('</tbody></table></div><p class="note">相同 source bytes 与原始英文指令，一次 completion / 一张输出，无修复或 best-of-K。程序模型固定 source-first 和 6144 token 上限；图像模型固定 40 步与 seed 42。服务内部图像预处理与 reasoning 预算另行记录。四维 image judge 用于验证集选择，五套 test 的官方指标另表报告。</p>')
+    out.append('<p class="note">执行预算失败须有完整回答、原代码/原图/原结果哈希，以及唯一同代码60秒重放的超时证据；单列为协议失败，不填图像质量分。未核验执行故障、服务未答与缺judge继续保持待确认。</p>')
     if not core['new_judge_scores']:
         out.append('<p class="note amber">评分修复中：已发现部分 GPT-5.5 Modelhub 下线错误，以及原生输出尺寸与原图不同造成的差分检查失败。保留已生成输出，新评测画布对齐与可用 judge 的检查通过后统一补评分；当前待评分不能当作模型失败，新旧 judge 结果分开。</p>')
     else:

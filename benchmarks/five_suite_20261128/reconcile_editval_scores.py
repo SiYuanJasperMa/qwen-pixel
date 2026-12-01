@@ -1,4 +1,6 @@
 """Close full denominators using saved completion and execution evidence only."""
+import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,7 +20,7 @@ def write(path,value):
     temp=path.with_suffix('.tmp');temp.write_text(json.dumps(value,ensure_ascii=False,indent=2));os.replace(temp,path)
 
 
-def classify(task,generation,score):
+def classify(task,generation,score,case_folder=None):
     if not generation:return {'status':'generation_pending'}
     if generation.get('source_sha256')!=task['source_sha256']or generation.get('instruction')!=task['instruction']:
         raise ValueError('Generation does not match frozen case '+task['id'])
@@ -33,6 +35,13 @@ def classify(task,generation,score):
     execution=generation.get('execution')or{}
     error=str(generation.get('error')or execution.get('error')or'')
     if not completed:return {'status':'service_pending','reason':error[:500]}
+    if case_folder is not None:
+        from execution_budget_verdict import confirmed_budget_failure
+        confirmed=confirmed_budget_failure(task,generation,case_folder)
+        if confirmed:return confirmed
+    if 'ImageFont.truetype'in error and 'arial.ttf'in error and 'cannot open resource'in error:
+        return {'status':'method_failure','image_pass':False,'reason':error[:1000],
+                'failure_kind':'unhandled_font_dependency_in_generated_code','completed_response_evidence':True}
     infrastructure=['TimeoutExpired','MemoryError','FileNotFoundError','No space left','quota exceeded',
                     'Resource temporarily unavailable','Execution slot','Connection broken']
     if any(x in error for x in infrastructure):return {'status':'execution_pending','reason':error[:500]}
@@ -44,23 +53,32 @@ def classify(task,generation,score):
 
 
 def main():
+    global BASE,SCORES
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--project',type=Path)
+    parser.add_argument('--once',action='store_true')
+    args=parser.parse_args()
+    if args.project:BASE=args.project/'benchmarks/five_suite_20261128'
+    SCORES=BASE/'runs/paper_scores_v3'
     while True:
         tasks=[json.loads(x)for x in (BASE/'inputs/editval200_v1/tasks.jsonl').read_text().splitlines()]
         identity=read(SCORES/'identity.json')
         if not identity:time.sleep(15);continue
         models=['GPT-6.1-Sol','Qwen-Image-2.1','Qwen3.8-27B','Qwen3.5-9B','Qwen-Pixel-SFT-27B']
         models.extend(p.name for p in (BASE/'runs/editval200_v1').glob('SFT-*')if p.is_dir())
-        summary={'updated':time.time(),**identity,'denominator_policy':'judged outcomes plus confirmed code failures; service failures pending',
+        summary={'updated':time.time(),**identity,'reconciler_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                 'denominator_policy':'judged outcomes plus confirmed code failures and proven execution-budget failures; service/unknown execution pending',
                  'suites':{'editval':{'scheduled':len(tasks),'models':{}}}}
         for model in models:
             rows=[]
             for task in tasks:
-                generated=read(BASE/'runs/editval200_v1'/model/'cases'/task['id']/'result.json')
+                case_folder=BASE/'runs/editval200_v1'/model/'cases'/task['id']
+                generated=read(case_folder/'result.json')
                 score_root=BASE/'runs/paper_checkpoint_scores_v3'if model.startswith('SFT-')else SCORES
                 score=read(score_root/'editval'/model/(task['id']+'.json'))
-                verdict=classify(task,generated,score)
+                verdict=classify(task,generated,score,case_folder)
                 row={'case_id':task['id'],'source_sha256':task['source_sha256'],**verdict}
-                write(SCORES/'reconciled'/model/(task['id']+'.json'),row);rows.append(row)
+                write(SCORES/'reconciled_v2'/model/(task['id']+'.json'),row);rows.append(row)
                 # Recovering a transport case can create a new output. Preserve the
                 # old unavailable record and let the scorer consume that output.
                 if verdict['status']=='score_pending'and score.get('status')=='output_unavailable':
@@ -70,15 +88,18 @@ def main():
                     if not archive.exists():old.rename(archive)
             graded=[r for r in rows if r['status']=='judged']
             failed=sum(r['status']=='method_failure'for r in rows)
-            done=len(graded)+failed;passed=sum(r.get('image_pass')is True for r in graded)
+            budget_failed=sum(r['status']=='execution_budget_failure'for r in rows)
+            done=len(graded)+failed+budget_failed;passed=sum(r.get('image_pass')is True for r in graded)
             pending={status:sum(r['status']==status for r in rows)for status in
                      ['generation_pending','score_pending','service_pending','execution_pending']}
             summary['suites']['editval']['models'][model]={'recorded':len(tasks)-pending['generation_pending'],
-                'judged':len(graded),'image_pass':passed,'method_failures':failed,'completed':done,**pending,
+                'judged':len(graded),'image_pass':passed,'method_failures':failed,
+                'execution_budget_failures':budget_failed,'completed':done,**pending,
                 'mean_score_on_judged':sum(r['mean_score']for r in graded)/len(graded)if graded else None,
                 'overall_pass_rate':passed/len(tasks)if done==len(tasks)else None,'final_comparison_ready':done==len(tasks)}
-        write(SCORES/'reconciled_summary.json',summary)
+        write(SCORES/'reconciled_v2_summary.json',summary)
         print(json.dumps({'updated':summary['updated'],'models':summary['suites']['editval']['models']}),flush=True)
+        if args.once:break
         time.sleep(60)
 
 
