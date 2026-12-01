@@ -187,6 +187,13 @@ def collect():
     latest_receipt = read(base / 'runs/sft_next_snapshot_readback_cycle18.json')
     if latest_receipt.get('status') == 'passed' and latest_receipt.get('train_sha256') == latest_data.get('train_sha256'):
         next_data, next_receipt = latest_data, latest_receipt
+    pointer = read(base / 'runs/current_next_training_snapshot.json')
+    if pointer:
+        manifest_path, readback_path = (base / pointer['manifest_path']).resolve(), (base / pointer['readback_path']).resolve()
+        if manifest_path.is_relative_to(base.resolve()) and readback_path.is_relative_to(base.resolve()):
+            current_data, current_receipt = read(manifest_path), read(readback_path)
+            if current_receipt.get('status') == 'passed' and current_data.get('train_sha256') == pointer.get('train_sha256') == current_receipt.get('train_sha256'):
+                next_data, next_receipt = current_data, current_receipt
     core['next_training_data'] = ({k: next_data.get(k) for k in
         ['training_rows', 'base_training_rows', 'added_rows', 'training_started', 'train_sha256']}
         if next_receipt.get('status') == 'passed' and next_receipt.get('train_sha256') == next_data.get('train_sha256') else {})

@@ -171,6 +171,14 @@ def build():
     newest_data = read(BASE / 'sft_curve_data_next_v3/manifest.json')
     if newest_receipt.get('status') == 'passed' and newest_receipt.get('train_sha256') == newest_data.get('train_sha256'):
         next_training, next_receipt = newest_data, newest_receipt
+    pointer = read(BASE / 'runs/current_next_training_snapshot.json')
+    if pointer:
+        manifest_path = (BASE / pointer['manifest_path']).resolve()
+        readback_path = (BASE / pointer['readback_path']).resolve()
+        if manifest_path.is_relative_to(BASE.resolve()) and readback_path.is_relative_to(BASE.resolve()):
+            current_data, current_receipt = read(manifest_path), read(readback_path)
+            if current_receipt.get('status') == 'passed' and current_data.get('train_sha256') == pointer.get('train_sha256') == current_receipt.get('train_sha256'):
+                next_training, next_receipt = current_data, current_receipt
     if (next_training.get('final_frozen') and next_training.get('all_tests_protected')
             and next_receipt.get('status') == 'passed'
             and next_receipt.get('train_sha256') == next_training.get('train_sha256')):
