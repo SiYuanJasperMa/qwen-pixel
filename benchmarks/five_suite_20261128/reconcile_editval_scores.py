@@ -57,7 +57,7 @@ def classify(task,generation,score,case_folder=None):
     infrastructure=['TimeoutExpired','MemoryError','FileNotFoundError','No space left','quota exceeded',
                     'Resource temporarily unavailable','Execution slot','Connection broken']
     if any(x in error for x in infrastructure):return {'status':'execution_pending','reason':error[:500]}
-    code_error=any(x in error for x in ['ValueError','TypeError','NameError','AttributeError','SyntaxError','cv2.error','IndexError','AxisError','OverflowError'])
+    code_error=any(x in error for x in ['ValueError','TypeError','NameError','UnboundLocalError','AttributeError','SyntaxError','cv2.error','IndexError','AxisError','OverflowError'])
     if code_error or generation.get('error_type')in('ValueError','SyntaxError','JSONDecodeError')or meta.get('truncated'):
         return {'status':'method_failure','image_pass':False,'reason':error[:1000],
                 'completed_response_evidence':True}
