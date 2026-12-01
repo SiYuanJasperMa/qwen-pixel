@@ -203,6 +203,10 @@ def build():
     state['pie_learned_metrics'] = {key: pie_learned[key] for key in
         ['updated', 'protocol', 'benchmark', 'scheduled', 'results', 'comparison_scope', 'caption_policy', 'source_groups', 'bootstrap']
         if key in pie_learned}
+    imgedit_native = read(BASE / 'runs/imgedit_native_metrics_v1/summary.json')
+    state['imgedit_native_metrics'] = {key: imgedit_native[key] for key in
+        ['updated', 'protocol', 'benchmark', 'scheduled', 'models', 'comparison_scope', 'overall_scope']
+        if key in imgedit_native}
     magic_pixels = read(BASE / 'runs/magicbrush_pixel_metrics_v1/summary.json')
     state['magicbrush_pixel_metrics'] = {key: magic_pixels[key] for key in
         ['updated', 'protocol', 'benchmark', 'scheduled', 'models', 'setting', 'learned_metrics']
