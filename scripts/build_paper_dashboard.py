@@ -223,6 +223,17 @@ def build():
         'complete_three_criteria': sum(row.get('format_passed') is True for row in api_canary.get('cases', [])),
         'negative_controls_passed': sum(row.get('negative_control_passed') is True
             for row in api_canary.get('cases', []) if row.get('fixture') in ['no_op', 'gray'])}
+    gedit_download = read(BASE / 'training_assets/gedit_qwen72_awq/model/progress.json')
+    gedit_files = gedit_download.get('files', {})
+    gedit_rows = list(gedit_files.values()) if isinstance(gedit_files, dict) else gedit_files
+    state['gedit_official_evaluator'] = {
+        'status': gedit_download.get('status', 'not_started'),
+        'model_loaded': gedit_download.get('model_loaded', False),
+        'repo': gedit_download.get('repo'), 'revision': gedit_download.get('revision'),
+        'updated': gedit_download.get('updated', gedit_download.get('finished')),
+        'received_bytes': sum(row.get('bytes', 0) for row in gedit_rows),
+        'total_bytes': gedit_download.get('total_bytes'),
+        'official_scoring_complete': False}
     imgedit_schema = read(BASE / 'runs/imgedit_native_schema_audit_v1.json')
     if imgedit_schema.get('status') == 'passed':
         state['imgedit_native_schema'] = {key: imgedit_schema[key] for key in
