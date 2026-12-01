@@ -53,6 +53,9 @@ def verdict(task, generation, score, folder):
                  any((folder / name).is_file() for name in ['visible_answer.txt', 'answer.json']))
     if not completed:
         return 'service_pending'
+    from generation_protocol_failures import confirmed_protocol_failure
+    if confirmed_protocol_failure(generation):
+        return 'method_failure'
     error = str(generation.get('error') or (generation.get('execution') or {}).get('error') or '')
     infrastructure = ['TimeoutExpired', 'MemoryError', 'FileNotFoundError',
                       'No space left', 'quota exceeded', 'Resource temporarily unavailable',
@@ -70,11 +73,13 @@ def verdict(task, generation, score, folder):
 
 
 def collect(base):
+    import generation_protocol_failures
     root = base / 'runs/paper_formal_scores_v3'
     identity = read(root / 'identity.json')
     summary = {'updated': time.time(), 'judge_model': identity.get('judge_model'),
                'judge_protocol': identity.get('judge_protocol'), 'suites': {},
                'official_metrics_status': 'pending',
+               'protocol_failure_helper_sha256': hashlib.sha256(Path(generation_protocol_failures.__file__).read_bytes()).hexdigest(),
                'denominator_policy': 'full frozen cases; unresolved service/execution evidence stays pending'}
     if identity.get('judge_protocol') != PROTOCOL:
         return summary

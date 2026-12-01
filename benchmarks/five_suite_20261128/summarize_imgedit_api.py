@@ -85,6 +85,8 @@ def main():
                              'weighting': 'case weighted within each resampled source group'},
                'editing_model_calls': 0, 'grading_model_calls': 0,
                'score_coverage_complete': False}
+    import generation_protocol_failures
+    summary['protocol_failure_helper_sha256'] = digest(Path(generation_protocol_failures.__file__))
     details = []
     for model in identity['models']:
         root = generation_root(base, 'imgedit', model)

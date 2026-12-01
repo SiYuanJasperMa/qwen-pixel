@@ -29,7 +29,9 @@ def main():
     if sha(tasks) != expected:
         raise ValueError('Official GEdit input changed')
     rows = [json.loads(line) for line in tasks.read_text().splitlines()]
-    task = rows[0]
+    # A river can already be in a forest. Use a clearly requested object-color
+    # change, selected before any grader output, for an informative no-op test.
+    task = next(row for row in rows if row['id'] == 'gedit_en_color_alter_00644e09e285f614bbfae5883328b4df')
     generation = base / 'runs/official_qwen_benchmarks/gedit/Qwen-Image-2.1/cases' / task['id'] / 'result.json'
     saved = read(generation)
     if saved['source_sha256'] != task['source_sha256'] or saved['instruction'] != task['instruction']:

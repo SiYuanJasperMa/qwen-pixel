@@ -35,6 +35,16 @@ def classify(task,generation,score,case_folder=None):
     execution=generation.get('execution')or{}
     error=str(generation.get('error')or execution.get('error')or'')
     if not completed:return {'status':'service_pending','reason':error[:500]}
+    try:
+        from generation_protocol_failures import confirmed_protocol_failure
+    except ModuleNotFoundError:
+        import sys
+        sys.path.append(str(BASE.parents[1] / 'scripts'))
+        from generation_protocol_failures import confirmed_protocol_failure
+    protocol_error=confirmed_protocol_failure(generation)
+    if protocol_error:
+        return {'status':'method_failure','image_pass':False,'reason':error[:1000],
+                'failure_kind':protocol_error,'completed_response_evidence':True}
     if case_folder is not None:
         from execution_budget_verdict import confirmed_budget_failure
         confirmed=confirmed_budget_failure(task,generation,case_folder)
