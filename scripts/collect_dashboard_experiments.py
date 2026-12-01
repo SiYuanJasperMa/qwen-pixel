@@ -183,6 +183,10 @@ def collect():
     if not next_data or next_receipt.get('status') != 'passed':
         next_data = read(base / 'sft_curve_data_next_v1/manifest.json')
         next_receipt = read(base / 'runs/sft_next_snapshot_readback_cycle16.json')
+    latest_data = read(base / 'sft_curve_data_next_v3/manifest.json')
+    latest_receipt = read(base / 'runs/sft_next_snapshot_readback_cycle18.json')
+    if latest_receipt.get('status') == 'passed' and latest_receipt.get('train_sha256') == latest_data.get('train_sha256'):
+        next_data, next_receipt = latest_data, latest_receipt
     core['next_training_data'] = ({k: next_data.get(k) for k in
         ['training_rows', 'base_training_rows', 'added_rows', 'training_started', 'train_sha256']}
         if next_receipt.get('status') == 'passed' and next_receipt.get('train_sha256') == next_data.get('train_sha256') else {})

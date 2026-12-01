@@ -167,6 +167,10 @@ def build():
     if next_receipt.get('status') != 'passed' or not next_training:
         next_training = read(BASE / 'sft_curve_data_next_v1/manifest.json')
         next_receipt = read(BASE / 'runs/sft_next_snapshot_readback_cycle16.json')
+    newest_receipt = read(BASE / 'runs/sft_next_snapshot_readback_cycle18.json')
+    newest_data = read(BASE / 'sft_curve_data_next_v3/manifest.json')
+    if newest_receipt.get('status') == 'passed' and newest_receipt.get('train_sha256') == newest_data.get('train_sha256'):
+        next_training, next_receipt = newest_data, newest_receipt
     if (next_training.get('final_frozen') and next_training.get('all_tests_protected')
             and next_receipt.get('status') == 'passed'
             and next_receipt.get('train_sha256') == next_training.get('train_sha256')):
