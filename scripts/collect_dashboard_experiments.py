@@ -139,6 +139,33 @@ def collect():
             'checkpoint_quality': [read(p) for p in sorted(runs.glob('SFT-*/summary.json'))],
             'rl_quality': [read(p) for p in sorted(runs.glob('RL-*/summary.json'))]}
     base=ROOT/'benchmarks/five_suite_20261128'
+    smoke = base / 'runs/core_rl_engineering_v1'
+    smoke_identity = read(smoke / 'run_identity.json')
+    smoke_metrics = lines(smoke / 'metrics.jsonl')
+    smoke_outcomes = [read(p) for p in sorted(smoke.glob('group_*/sample_*/outcome.json'))]
+    smoke_summary = read(smoke / 'summary.json')
+    smoke_ready = read(smoke / 'model_ready.json')
+    core['rl_engineering'] = {
+        'scope': 'engineering_smoke',
+        'lifecycle': public_lifecycle(read(base / 'runs/core_rl_engineering_h20_v2.json')),
+        'initial_environment_failure': public_lifecycle(read(base / 'runs/core_rl_engineering_h20_v1.json')),
+        'model_loaded': smoke_ready.get('model_loaded') is True,
+        'tasks': read(base / 'inputs/core_rl_engineering_v1/manifest.json').get('cases'),
+        'tasks_sha256': smoke_identity.get('tasks_sha256'),
+        'prompt_sha256': smoke_identity.get('prompt_sha256'),
+        'saved_completions': len(list(smoke.glob('group_*/sample_*/completion.txt'))),
+        'completed_outcomes': len(smoke_outcomes),
+        'image_judged': sum(r.get('judge') is not None for r in smoke_outcomes),
+        'judge_pending': sum(r.get('judge_pending') is True for r in smoke_outcomes),
+        'optimizer_updates': max([r.get('optimizer_updates', 0) for r in smoke_metrics] + [0]),
+        'groups': [{k: r.get(k) for k in ['group', 'rewards', 'reward_std', 'updated', 'reason',
+                    'optimizer_updates', 'grad_norm', 'parameter_delta_l1', 'mean_token_kl']}
+                   for r in smoke_metrics],
+        'completed_requested_updates': smoke_summary.get('completed_requested_updates') is True,
+        'reference_unchanged': (smoke_summary.get('initial_reference_sha256') ==
+                                smoke_summary.get('final_reference_sha256')) if smoke_summary else None,
+        'formal_start_selected': False,
+    }
     audit_v4=base/'runs/sft_curve_data_audit_v4_retry1.json'
     if not audit_v4.exists():audit_v4=base/'runs/sft_curve_data_audit_v4.json'
     audit_v3=base/'runs/sft_curve_data_audit_v3.json'
@@ -330,7 +357,13 @@ def render(evidence):
     else:
         out.append(f'<p class="small muted">统一补评分协议：{esc(core["new_judge_scores"].get("judge_protocol",""))}；原始输出保留，必要时只在评分阶段将输出对齐到原图画布。</p>')
     out.append('</section>')
-    out.append('<section id="rl-results"><div class="section-head"><h2>RL：是否提高编辑效果？</h2><p>同一 SFT 起点 · SFT → RL 对比 continued-SFT</p></div><div class="grid2"><article class="panel"><h3>当前结论：尚无稳定增益</h3><p>两次历史 smoke 各 3 次真实 optimizer updates。在旧 64 题的固定推理复测中，SFT 11/64 → RL 10/64；只能证明训练更新能运行。</p></article><article class="panel"><h3>正式验证计划</h3><p>先跑 50 次真实更新，在 0 / 10 / 25 / 50 次更新测 EditVal；验证有改善且无明显退化后再扩至 100 / 200。记录奖励分布、零方差组、KL 和实际更新数，并用同起点的 continued-SFT 判断 RL 的额外收益。</p></article></div></section>')
+    out.append('<section id="rl-results"><div class="section-head"><h2>RL：是否提高编辑效果？</h2><p>同一 SFT 起点 · SFT → RL 对比 continued-SFT</p></div><div class="grid2"><article class="panel"><h3>当前结论：尚无稳定增益</h3><p>两次历史 smoke 各 3 次真实 optimizer updates。在旧 64 题的固定推理复测中，SFT 11/64 → RL 10/64；只能证明训练更新能运行。</p></article><article class="panel"><h3>正式验证计划</h3><p>先跑 50 次真实更新，在 0 / 10 / 25 / 50 次更新测 EditVal；验证有改善且无明显退化后再扩至 100 / 200。记录奖励分布、零方差组、KL 和实际更新数，并用同起点的 continued-SFT 判断 RL 的额外收益。</p></article></div>')
+    smoke = core.get('rl_engineering', {})
+    if smoke.get('lifecycle'):
+        state = smoke['lifecycle'].get('status', '待核验')
+        loaded = '模型已加载' if smoke.get('model_loaded') else '模型加载尚未证实'
+        out.append(f'<article class="panel" style="margin-top:18px"><h3>当前 SFT 输入契约：critic-connected 工程 smoke</h3><p>{esc(state)} · {loaded} · {smoke.get("tasks", "待核验")} 条受保护训练样本 · 已保存 {smoke.get("saved_completions", 0)} 个采样答案 · {smoke.get("image_judged", 0)} 个真实图像评分 · {smoke.get("optimizer_updates", 0)} 次真实更新 / 目标 1 次。</p><p class="small muted">使用已保存的 0.25 轮 adapter 检查采样、执行、critic 与梯度。每组 4 次采样、最多 4 组；未判保持缺失，零方差组不制造优势。首次依赖导入失败回执保留，已补齐训练 runtime 变量。工程 smoke 不代表正式 RL50 已启动，也不用于选择正式起点或证明质量收益。</p></article>')
+    out.append('</section>')
     archive = render_archive(evidence)
     for old, new in [('training','archive-training'),('rl-results','archive-rl'),('ablations','archive-ablations'),('rgb-ablation','archive-rgb')]:
         archive = archive.replace(f'id="{old}"', f'id="{new}"')
