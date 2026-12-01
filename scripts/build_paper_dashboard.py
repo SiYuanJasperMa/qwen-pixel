@@ -211,7 +211,7 @@ def build():
     imgedit_statistics = read(BASE / 'runs/imgedit_glm54_statistics_v2.json') or read(BASE / 'runs/imgedit_glm54_statistics_v1.json')
     if (imgedit_statistics.get('status') == 'passed'
             and imgedit_statistics.get('protocol') == imgedit_api.get('protocol')
-            and imgedit_statistics.get('updated', 0) >= imgedit_api.get('updated', 0)):
+            and imgedit_statistics.get('tasks_sha256') == imgedit_api.get('tasks_sha256')):
         imgedit_api = imgedit_statistics
     state['imgedit_api_metrics'] = {key: imgedit_api[key] for key in
         ['updated', 'protocol', 'judge_model', 'benchmark', 'scheduled', 'models', 'comparison_scope', 'aggregate',
