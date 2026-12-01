@@ -70,13 +70,24 @@ def build():
     (OUT / 'assets').mkdir(parents=True, exist_ok=True)
     production = BASE / 'sft_production_v1'
     status = read(production / 'status.json')
+    growth = BASE / 'sft_production_v4'
+    growth_status = read(growth / 'status.json')
+    lifecycle_name = 'data_recovery_20261129.json'
+    if growth_status:
+        status = {**growth_status,
+                  'attempted_responses': status.get('attempted_responses', 0) + growth_status.get('attempted_responses', 0)}
+        lifecycle_name = 'data_production_v4_growth64_v1.json'
     rows = []
-    for line in (production / 'sft_candidates.jsonl').read_text().splitlines():
-        try:
-            rows.append(json.loads(line))
-        except json.JSONDecodeError:
-            # A concurrent append may leave just the last line incomplete.
+    for directory in [production, growth]:
+        candidates = directory / 'sft_candidates.jsonl'
+        if not candidates.exists():
             continue
+        for line in candidates.read_text().splitlines():
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                # A concurrent append may leave just the last line incomplete.
+                continue
     rows = list({(r['meta']['task_id'], r['meta']['mode']): r for r in rows}.values())
     teachers, sources = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
     for row in rows:
@@ -94,13 +105,13 @@ def build():
     history.extend({'time': stamp, 'rows': count} for stamp, count in anchors if stamp and count is not None)
     history = sorted({r['time']: r for r in history}.values(), key=lambda r: r['time'])[-500:]
     write(OUT / 'history.json', json.dumps(history))
-    lifecycle = read(BASE / 'runs/data_recovery_20261129.json')
+    lifecycle = read(BASE / 'runs' / lifecycle_name)
     pid = lifecycle.get('child_pid')
     alive = None
     if pid:
         try:
             command = Path(f'/proc/{pid}/cmdline').read_bytes()
-            alive = b'produce_paper_data.py' in command
+            alive = b'produce_paper_data.py' in command or b'produce_paper_data_v4.py' in command
         except (FileNotFoundError, PermissionError):
             pass
     fresh = now.timestamp() - status.get('updated', 0) < 600
