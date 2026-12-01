@@ -25,7 +25,11 @@ def main():
         raise ValueError('Isolated AWQ runtime not verified')
     tasks = base / 'inputs/gedit_test/tasks.jsonl'
     frozen = read(tasks.parent / 'manifest.json')
-    expected = frozen.get('task_sha256') or frozen.get('tasks_sha256')
+    # The final GEdit preparation manifest stores its nine-shard fingerprint,
+    # while prior formal scoring binds the task bytes separately.
+    expected = '30365e90b5a78fc43a26da08e9b05f636fd3f6a7486cbcef580e830427df42f5'
+    if not frozen['assets_complete'] or frozen['verified_shards'] != 9 or frozen['prepared_cases'] != 606:
+        raise ValueError('Official GEdit input preparation incomplete')
     if sha(tasks) != expected:
         raise ValueError('Official GEdit input changed')
     rows = [json.loads(line) for line in tasks.read_text().splitlines()]
