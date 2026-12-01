@@ -208,8 +208,14 @@ def build():
         ['updated', 'protocol', 'benchmark', 'scheduled', 'models', 'comparison_scope', 'overall_scope']
         if key in imgedit_native}
     imgedit_api = read(BASE / 'runs/imgedit_glm54_metrics_v1/summary.json')
+    imgedit_statistics = read(BASE / 'runs/imgedit_glm54_statistics_v1.json')
+    if (imgedit_statistics.get('status') == 'passed'
+            and imgedit_statistics.get('protocol') == imgedit_api.get('protocol')
+            and imgedit_statistics.get('updated', 0) >= imgedit_api.get('updated', 0)):
+        imgedit_api = imgedit_statistics
     state['imgedit_api_metrics'] = {key: imgedit_api[key] for key in
-        ['updated', 'protocol', 'judge_model', 'benchmark', 'scheduled', 'models', 'comparison_scope', 'aggregate']
+        ['updated', 'protocol', 'judge_model', 'benchmark', 'scheduled', 'models', 'comparison_scope', 'aggregate',
+         'source_groups', 'bootstrap', 'denominator_policy']
         if key in imgedit_api}
     api_canary = read(BASE / 'runs/imgedit_glm54_canary_v1/summary.json')
     state['imgedit_api_canary'] = {'status': api_canary.get('status', 'pending'),
