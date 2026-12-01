@@ -245,6 +245,17 @@ def collect():
     core['long_sft']['curve'] = [[new_metrics[i]['supervised_tokens'],
         sum(r['loss'] for r in new_metrics[max(0, i-29):i+1]) / len(new_metrics[max(0, i-29):i+1])]
         for i in sorted(set([*range(0, len(new_metrics), 10), len(new_metrics)-1])) if i >= 0]
+    q9_metrics = lines(base / 'runs/core_sft_qwen9_v1/train/metrics.jsonl')
+    q9_launch = read(base / 'runs/core_sft_qwen9_v1/launch.json')
+    core['qwen9_long_sft'] = {
+        'lifecycle': public_lifecycle(read(base / 'runs/core_sft_qwen9_h20_v1.json')),
+        'training_rows': q9_launch.get('training_rows'),
+        'latest': {k: q9_metrics[-1].get(k) for k in ['step', 'loss', 'supervised_tokens', 'dataset_passes']} if q9_metrics else {},
+        'nonzero_update_verified': read(base / 'runs/core_sft_qwen9_v1/train/gradient_check.json').get('first_step_nonzero_grad') is True,
+        'curve': [[q9_metrics[i]['supervised_tokens'], sum(r['loss'] for r in q9_metrics[max(0, i-29):i+1]) / len(q9_metrics[max(0, i-29):i+1])]
+                  for i in sorted(set([*range(0, len(q9_metrics), 10), len(q9_metrics)-1])) if i >= 0],
+    }
+    core['qwen9_budget']['training_started'] = bool(q9_metrics)
     core['parallel_checkpoint_evaluations'] = []
     for manifest in (base / 'runs/editval_parallel_v1').glob('*/attempt_*/inputs/manifest.json'):
         partition = read(manifest)
@@ -342,7 +353,11 @@ def render(evidence):
     out.append('<div class="grid2"><article class="panel"><h3>当前完整数据：训练 loss</h3>')
     long = core['long_sft']
     if long.get('curve'):
-        out.append(curve_svg([{'id':long['run_name'],'name':'完整合格数据 · seed 42','curve':long['curve']}]))
+        curves = [{'id':long['run_name'],'name':'27B · 完整合格数据 · seed 42','curve':long['curve']}]
+        q9 = core.get('qwen9_long_sft', {})
+        if q9.get('curve'):
+            curves.append({'id':'core_sft_qwen9_v1','name':'9B · 相同监督 · seed 42','curve':q9['curve']})
+        out.append(curve_svg(curves))
     else:
         out.append('<p class="muted">等待首个真实 optimizer step；历史曲线在归档中。</p>')
     out.append('<p class="small muted">横轴为实际 assistant tokens，纵轴为最近 30 步平均 loss。计划完整两轮；编辑质量由相同验证集测量，初期 loss 不能单独证明效果改善。</p></article><article class="panel"><h3>Checkpoint 编辑效果</h3><p class="note">新的学习曲线以 EditVal-200 为统一验证集，在 0.25 / 0.5 / 1 / 2 轮实际数据曝光附近测量；GPT-6.1-Sol 与 Qwen-Image 使用同一任务清单作 reference。</p>')
@@ -372,7 +387,9 @@ def render(evidence):
     budget = core.get('qwen9_budget', {})
     if budget.get('lifecycle'):
         progress = budget.get('progress', {})
-        out.append(f'<p class="small muted">9B 实际 processor 预算审核：{esc(budget["lifecycle"].get("status", "未启动"))}；已审核 {progress.get("processed", progress.get("input_rows", "等待首批"))} 条，首例编码{ "已通过" if budget.get("first_example_encoded") else "待核验" }。本项只准备训练输入，9B 训练尚未启动。</p>')
+        q9 = core.get('qwen9_long_sft', {})
+        phase = f'实际训练 step {q9["latest"]["step"]}，非零更新{"已核验" if q9.get("nonzero_update_verified") else "待核验"}' if q9.get('latest') else '等待模型加载及首个实际 optimizer step'
+        out.append(f'<p class="small muted">9B 实际 processor 预算审核：{esc(budget["lifecycle"].get("status", "未启动"))}；已审核 {progress.get("processed", progress.get("input_rows", "等待首批"))} 条，首例编码{ "已通过" if budget.get("first_example_encoded") else "待核验" }。9B 长训练：{esc(phase)}。</p>')
     out.append('</section>')
     out.append(f'<section id="editval"><div class="section-head"><h2>EditVal-200：学生距离 baseline 多远？</h2><p>{prep}</p></div><div class="scroll"><table><thead><tr><th>模型</th><th>已记录 / 200</th><th>已评分</th><th>响应/程序失败 / 执行预算失败</th><th>严格通过</th><th>完整集通过率</th></tr></thead><tbody>')
     for item in core['references']:
