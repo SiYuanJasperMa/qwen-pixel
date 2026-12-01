@@ -207,6 +207,16 @@ def build():
     state['imgedit_native_metrics'] = {key: imgedit_native[key] for key in
         ['updated', 'protocol', 'benchmark', 'scheduled', 'models', 'comparison_scope', 'overall_scope']
         if key in imgedit_native}
+    imgedit_api = read(BASE / 'runs/imgedit_glm54_metrics_v1/summary.json')
+    state['imgedit_api_metrics'] = {key: imgedit_api[key] for key in
+        ['updated', 'protocol', 'judge_model', 'benchmark', 'scheduled', 'models', 'comparison_scope', 'aggregate']
+        if key in imgedit_api}
+    api_canary = read(BASE / 'runs/imgedit_glm54_canary_v1/summary.json')
+    state['imgedit_api_canary'] = {'status': api_canary.get('status', 'pending'),
+        'cases': len(api_canary.get('cases', [])),
+        'complete_three_criteria': sum(row.get('format_passed') is True for row in api_canary.get('cases', [])),
+        'negative_controls_passed': sum(row.get('negative_control_passed') is True
+            for row in api_canary.get('cases', []) if row.get('fixture') in ['no_op', 'gray'])}
     imgedit_schema = read(BASE / 'runs/imgedit_native_schema_audit_v1.json')
     if imgedit_schema.get('status') == 'passed':
         state['imgedit_native_schema'] = {key: imgedit_schema[key] for key in

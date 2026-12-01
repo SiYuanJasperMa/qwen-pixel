@@ -293,9 +293,11 @@ def render(evidence):
     out.append('<p class="small muted">横轴为实际 assistant tokens，纵轴为最近 30 步平均 loss。计划完整两轮；编辑质量由相同验证集测量，初期 loss 不能单独证明效果改善。</p></article><article class="panel"><h3>Checkpoint 编辑效果</h3><p class="note">新的学习曲线以 EditVal-200 为统一验证集，在 0.25 / 0.5 / 1 / 2 轮实际数据曝光附近测量；GPT-6.1-Sol 与 Qwen-Image 使用同一任务清单作 reference。</p>')
     points = core['checkpoint_quality']
     if points:
-        out.append('<table><tr><th>Checkpoint</th><th>已评分</th><th>严格通过</th></tr>')
+        out.append('<table><tr><th>Checkpoint / 曝光轮次</th><th>已保存 / 200</th><th>图像已评分</th><th>程序错误 / 预算失败</th><th>严格通过 / 完整集</th></tr>')
         for p in points:
-            out.append(f'<tr><td>{esc(p.get("name", ""))}</td><td>{p.get("judged",0)}/{p.get("scheduled",200)}</td><td>{p.get("image_pass",0)}</td></tr>')
+            rate = p.get('overall_pass_rate')
+            outcome = f'{p.get("image_pass",0)} / 200 · {100*rate:.1f}%' if rate is not None else f'{p.get("image_pass",0)} 个已通过 · 待完整评分'
+            out.append(f'<tr><td>{esc(p.get("name", ""))}<br>{p.get("dataset_passes","待核验")} 轮</td><td>{p.get("recorded",0)} / 200</td><td>{p.get("judged",0)}</td><td>{p.get("method_failures",0)} / {p.get("execution_budget_failures",0)}</td><td>{outcome}</td></tr>')
         out.append('</table>')
     else:
         out.append('<p class="small muted">新 checkpoint 曲线尚无完成测量。旧训练仅保留最终 seed 42 adapter，无法补测已缺失的中间 checkpoint。</p>')
