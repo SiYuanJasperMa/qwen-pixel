@@ -74,6 +74,10 @@ class Evaluator:
         import torch
         import transformers
         from transformers import Qwen2_5_VLForConditionalGeneration, AutoProcessor
+        verified_runtime = read(self.base / 'runtime/gedit_awq_v3/passed.json')
+        if (str(torch.__version__) != verified_runtime['versions']['torch']
+                or transformers.__version__ != verified_runtime['versions']['transformers']):
+            raise ValueError('Actual evaluator process imported a different runtime than its verified isolated environment')
         self.torch = torch
         self.identity = {'protocol': 'official_gedit_qwen72_awq_sc_pq_v1',
             'model_repo': receipt['repo'], 'model_revision': receipt['revision'],
