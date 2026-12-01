@@ -10,6 +10,16 @@ MIN_PIXELS, MAX_PIXELS = 1016064, 1354752
 REVISION = 'f8de753484a2b6bd37f135fd20d308b66b09a523'
 
 
+def json_ready(value):
+    if isinstance(value, dict):
+        return {key: json_ready(item) for key, item in value.items()}
+    if isinstance(value, (set, frozenset)):
+        return [json_ready(item) for item in sorted(value)]
+    if isinstance(value, (list, tuple)):
+        return [json_ready(item) for item in value]
+    return value
+
+
 def sha(path):
     digest = hashlib.sha256()
     with Path(path).open('rb') as stream:
@@ -55,6 +65,7 @@ def load(base, device):
     model, info = Qwen2_5_VLForConditionalGeneration.from_pretrained(
         assets['model_path'], local_files_only=True, dtype=torch.bfloat16,
         attn_implementation='sdpa', device_map=device, output_loading_info=True)
+    info = json_ready(info)
     if any(info.get(key) for key in ['missing_keys', 'unexpected_keys', 'mismatched_keys', 'error_msgs']):
         raise ValueError('Official judge tensors were not loaded exactly: ' + str(info)[:1000])
     model.eval()
