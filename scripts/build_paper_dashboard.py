@@ -74,14 +74,18 @@ def build():
     growth_status = read(growth / 'status.json')
     failed_parallel_growth = BASE / 'sft_production_v4_gpt61_parallel_v1'
     authenticated_growth = BASE / 'sft_production_v4_gpt61_authenticated_v3'
-    batch128_growth = BASE / 'sft_production_v4_gpt61_batch128_v4'
+    batch128_versions = [directory for directory in BASE.glob('sft_production_v4_gpt61_batch128_v*')
+                         if directory.is_dir() and (directory / 'status.json').is_file()]
+    batch128_growth = (max(batch128_versions, key=lambda directory: read(directory / 'status.json').get('updated', 0))
+                       if batch128_versions else BASE / 'sft_production_v4_gpt61_batch128_v4')
+    batch128_lifecycle = 'data_production_v4_gpt61_batch128_' + batch128_growth.name.rsplit('_', 1)[-1] + '.json'
     parallel_growth = (batch128_growth if (batch128_growth / 'status.json').exists()
                        else authenticated_growth if authenticated_growth.exists() else failed_parallel_growth)
     parallel_status = read(parallel_growth / 'status.json')
     if (parallel_growth == failed_parallel_growth
             and read(BASE / 'runs/data_gpt61_portable_failure_readback_cycle16.json').get('api_requests_sent') == 0):
         parallel_status = {}
-    parallel_lifecycle_name = ('data_production_v4_gpt61_batch128_v4.json'
+    parallel_lifecycle_name = (batch128_lifecycle
                                if parallel_growth == batch128_growth
                                else 'data_production_v4_gpt61_authenticated_growth_v3.json'
                                if (BASE / 'runs/data_production_v4_gpt61_authenticated_growth_v3.json').exists()
@@ -93,6 +97,12 @@ def build():
     lifecycle_name = 'data_recovery_20261129.json'
     growth_runs = [(growth_status, 'data_production_v4_growth64_v1.json'),
                    (parallel_status, parallel_lifecycle_name)]
+    growth_runs.extend((read(directory / 'status.json'),
+                        'data_production_v4_gpt61_batch128_' + directory.name.rsplit('_', 1)[-1] + '.json')
+                       for directory in batch128_versions if directory != parallel_growth)
+    if parallel_growth != authenticated_growth:
+        growth_runs.append((read(authenticated_growth / 'status.json'),
+                            'data_production_v4_gpt61_authenticated_growth_v3.json'))
     growth_runs = [(s, name) for s, name in growth_runs if s]
     if growth_runs:
         newest, lifecycle_name = max(growth_runs, key=lambda item: item[0].get('updated', 0))
@@ -101,7 +111,7 @@ def build():
                   'workers': sum(s.get('workers', 0) for s, name in growth_runs
                                  if read(BASE / 'runs' / name).get('status') in ['starting', 'running'])}
     rows = []
-    for directory in [production, growth, failed_parallel_growth, authenticated_growth, batch128_growth]:
+    for directory in [production, growth, failed_parallel_growth, authenticated_growth, *batch128_versions]:
         candidates = directory / 'sft_candidates.jsonl'
         if not candidates.exists():
             continue
