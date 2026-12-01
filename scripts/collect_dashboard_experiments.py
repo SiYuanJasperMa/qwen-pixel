@@ -235,6 +235,8 @@ def collect():
         ready = read(directory / 'generated/model_ready.json')
         core['parallel_checkpoint_evaluations'].append({'name': manifest.parents[2].name,
             'gpu': partition.get('gpu'), 'scheduled': partition.get('scheduled'),
+            'worker_job_id': partition.get('worker_job_id'),
+            'worker_hardware': partition.get('worker_hardware'),
             'recorded': len(list((directory / 'generated/cases').glob('*/result.json'))),
             'model_loaded': bool(ready), 'lifecycle': public_lifecycle(read(directory / 'worker_lifecycle.json'))})
     return {'checked': dt.datetime.now(dt.timezone.utc).isoformat(), 'sft': sft, 'ratios': ratios,
@@ -340,7 +342,9 @@ def render(evidence):
     out.append('</article></div>')
     for parallel in core.get('parallel_checkpoint_evaluations', []):
         phase = '模型已加载' if parallel['model_loaded'] else '等待模型加载'
-        out.append(f'<p class="small muted">并行验证 · GPU {parallel["gpu"]} · {esc(phase)} · 实际保存 {parallel["recorded"]} / {parallel["scheduled"]} 题。与原 GPU 的任务不相交；分配记录不计作模型回答，预算和 decoder 保持一致。</p>')
+        hardware = (parallel.get('worker_hardware') or '').strip()
+        host = (esc(hardware) + ' · ') if hardware else ''
+        out.append(f'<p class="small muted">并行验证 · {host}GPU {parallel["gpu"]} · {esc(phase)} · 实际保存 {parallel["recorded"]} / {parallel["scheduled"]} 题。与其他分片任务不相交；分配记录不计作模型回答，代码、预算和 decoder 保持一致；跨硬件结果不承诺逐位相同。</p>')
     audit=core['training_data_audit'];progress=audit['progress'];state=audit['lifecycle'].get('status','未启动')
     out.append(f'<p class="note">长 SFT 数据准备：{esc(state)}；当前审查输入 {progress.get("input_rows","待核验")} 行。逐行检查测试隔离、模型预算与确定性复跑，冻结前不计为已训练。原始库存完整保留。</p>')
     long=core['long_sft']

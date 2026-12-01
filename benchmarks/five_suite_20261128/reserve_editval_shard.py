@@ -45,7 +45,15 @@ def main():
     p.add_argument('--end-index', type=int, default=200)
     p.add_argument('--gpu', type=int, default=7)
     p.add_argument('--attempt', type=int, default=1)
+    p.add_argument('--reserve-only', action='store_true',
+                   help='Reserve on the original evaluator host; launch the returned worker command separately.')
+    p.add_argument('--worker-job-id', default=None,
+                   help='Explicit destination Job ID for a cross-job worker; requires --reserve-only.')
+    p.add_argument('--worker-hardware', default=None,
+                   help='Observed worker GPU hardware, recorded as provenance only.')
     args = p.parse_args()
+    if args.worker_job_id and not args.reserve_only:
+        raise ValueError('Cross-job workers must be launched explicitly on their bound destination Job')
     base = args.project / 'benchmarks/five_suite_20261128'
     original = read(args.run / 'eval_run.json')
     ready = read(args.run / 'model_ready.json')
@@ -80,6 +88,8 @@ def main():
                 'fixed_eval_script': str(args.fixed_eval_script), 'gpu': args.gpu,
                 'reservation_id': uuid.uuid4().hex,
                 'scope': 'Disjoint original cases; fixed original code/weights/prompt/budget; no editing repair'}
+    if args.worker_job_id:
+        identity.update(worker_job_id=args.worker_job_id, worker_hardware=args.worker_hardware)
     write(source / 'manifest.json', identity)
     staged = root / 'reservation_records'
     staged.mkdir()
@@ -152,7 +162,8 @@ def main():
                str(Path(__file__).with_name('run_editval_shard.py')), '--project', str(args.project),
                '--partition', str(source / 'manifest.json')]
     print(json.dumps({'partition_reserved': receipt, 'worker_launcher': command}), flush=True)
-    subprocess.run(command, check=True)
+    if not args.reserve_only:
+        subprocess.run(command, check=True)
 
 
 if __name__ == '__main__':
