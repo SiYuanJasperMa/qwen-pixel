@@ -73,17 +73,30 @@ class Evaluator:
                            'temperature': 0.1, 'top_p': None}
         import torch
         import transformers
-        from transformers import Qwen2_5_VLForConditionalGeneration, AutoProcessor
+        from transformers import Qwen2_5_VLForConditionalGeneration, AutoProcessor, AutoConfig
         verified_runtime = read(self.base / 'runtime/gedit_awq_v3/passed.json')
         if (str(torch.__version__) != verified_runtime['versions']['torch']
                 or transformers.__version__ != verified_runtime['versions']['transformers']):
             raise ValueError('Actual evaluator process imported a different runtime than its verified isolated environment')
         self.torch = torch
+        config = AutoConfig.from_pretrained(str(model_path), local_files_only=True)
+        index = read(model_path / 'model.safetensors.index.json')['weight_map']
+        quantization = dict(config.quantization_config)
+        exclusions = list(quantization.get('modules_to_not_convert') or [])
+        # The source index has a dense head. Preserve it instead of asking
+        # the older loader for nonexistent lm_head.qweight/qzeros/scales.
+        if 'lm_head.weight' in index and not any(key.startswith('lm_head.q') for key in index):
+            if 'lm_head' not in exclusions:
+                exclusions.append('lm_head')
+        quantization['modules_to_not_convert'] = exclusions
+        config.quantization_config = quantization
         self.identity = {'protocol': 'official_gedit_qwen72_awq_sc_pq_v1',
             'model_repo': receipt['repo'], 'model_revision': receipt['revision'],
             'weights_manifest_sha256': sha(manifest), 'official_source_sha256': sha(official / 'source_manifest_v2.json'),
             'runtime_script_sha256': sha(Path(__file__)), 'torch': str(torch.__version__),
             'transformers': transformers.__version__, 'dtype': 'float16',
+            'resolved_modules_to_not_convert': exclusions,
+            'dense_head_loading_reason': 'Official source index stores lm_head.weight, so keep the original dense output head.',
             'SC_prompt_sha256': hashlib.sha256(self.SC.encode()).hexdigest(),
             'PQ_prompt_sha256': hashlib.sha256(self.PQ.encode()).hexdigest(),
             'generation': self.generation, 'seed': 42, 'image_area': 262144,
@@ -97,7 +110,7 @@ class Evaluator:
         write(path, self.identity)
         self.model, info = Qwen2_5_VLForConditionalGeneration.from_pretrained(
             str(model_path), torch_dtype=torch.float16, device_map='auto',
-            local_files_only=True, output_loading_info=True)
+            local_files_only=True, output_loading_info=True, config=config)
         if any(info.get(k) for k in ['missing_keys', 'unexpected_keys', 'mismatched_keys', 'error_msgs']):
             write(self.out / 'loading_failure.json', {k: list(info.get(k, [])) for k in info})
             raise ValueError('Official AWQ tensors did not load cleanly')
