@@ -130,6 +130,13 @@ def build():
         state['production']['final_qualified'] = frozen_training.get('fresh_qualified_rows', 0)
         state['frozen_training_rows'] = frozen_training.get('training_rows')
         state['training_final_frozen'] = True
+    next_training = read(BASE / 'sft_curve_data_next_v1/manifest.json')
+    next_receipt = read(BASE / 'runs/sft_next_snapshot_readback_cycle16.json')
+    if (next_training.get('final_frozen') and next_training.get('all_tests_protected')
+            and next_receipt.get('status') == 'passed'
+            and next_receipt.get('train_sha256') == next_training.get('train_sha256')):
+        state['production']['final_qualified'] = next_training['fresh_qualified_rows']
+        state['next_frozen_training_rows'] = next_training['training_rows']
     learned_root = BASE / 'runs/magicbrush_learned_scores_v1'
     learned = read(learned_root / 'summary.json') or read(learned_root / 'identity.json')
     learned_public = {key: learned[key] for key in ['protocol','benchmark','scheduled','clip_t'] if key in learned}

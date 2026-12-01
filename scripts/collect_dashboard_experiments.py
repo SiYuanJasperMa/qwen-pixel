@@ -178,6 +178,19 @@ def collect():
     safe_keys=['state','phase','input_rows','full_test_protection','full_test_coverage','elapsed_seconds','training_rows','final_frozen','training_started','workers','audit_version','durable_completed_rows']
     core['training_data_audit']['progress']={k:progress[k]for k in safe_keys if k in progress}
     core['training_data_audit']['progress']['counts']={k:v for k,v in progress.get('counts',{}).items()if k in ['eligible_pending_full_test_protection','excluded']}
+    next_data = read(base / 'sft_curve_data_next_v1/manifest.json')
+    next_receipt = read(base / 'runs/sft_next_snapshot_readback_cycle16.json')
+    core['next_training_data'] = ({k: next_data.get(k) for k in
+        ['training_rows', 'base_training_rows', 'added_rows', 'training_started', 'train_sha256']}
+        if next_receipt.get('status') == 'passed' and next_receipt.get('train_sha256') == next_data.get('train_sha256') else {})
+    budget_dir = base / 'sft_qwen9_budget_v1'
+    budget = read(budget_dir / 'status.json')
+    core['qwen9_budget'] = {
+        'lifecycle': public_lifecycle(read(base / 'runs/qwen9_training_budget_v1.json')),
+        'progress': {k: budget.get(k) for k in ['state', 'processed', 'input_rows', 'training_rows', 'counts'] if k in budget},
+        'first_example_encoded': read(budget_dir / 'completed/00000000.json').get('status') == 'eligible',
+        'training_started': False,
+    }
     core['judge_repair']={'modelhub_retired_errors_observed':True,
                          'native_dimension_mismatch_observed':True,
                          'canary':public_lifecycle(read(base/'runs/paper_judge_two_image_canary_v3.json')),
@@ -353,6 +366,13 @@ def render(evidence):
     out.append(f'<p class="note">长 SFT 数据准备：{esc(state)}；当前审查输入 {progress.get("input_rows","待核验")} 行。逐行检查测试隔离、模型预算与确定性复跑，冻结前不计为已训练。原始库存完整保留。</p>')
     long=core['long_sft']
     out.append(f'<p class="small muted">长训练阶段：{esc(long["phase"])}；实际训练 step：{long["latest"].get("step","尚未开始")}。检查点评测使用独立 GPU，图像统一在 CPU 侧评分。</p>')
+    next_data = core.get('next_training_data', {})
+    if next_data:
+        out.append(f'<p class="note">下一版可训练数据已冻结 {next_data["training_rows"]:,} 条，其中新增最终审核合格 {next_data["added_rows"]:,} 条。当前学习曲线继续使用原 {next_data["base_training_rows"]:,} 条；下一版尚未用于模型训练。</p>')
+    budget = core.get('qwen9_budget', {})
+    if budget.get('lifecycle'):
+        progress = budget.get('progress', {})
+        out.append(f'<p class="small muted">9B 实际 processor 预算审核：{esc(budget["lifecycle"].get("status", "未启动"))}；已审核 {progress.get("processed", progress.get("input_rows", "等待首批"))} 条，首例编码{ "已通过" if budget.get("first_example_encoded") else "待核验" }。本项只准备训练输入，9B 训练尚未启动。</p>')
     out.append('</section>')
     out.append(f'<section id="editval"><div class="section-head"><h2>EditVal-200：学生距离 baseline 多远？</h2><p>{prep}</p></div><div class="scroll"><table><thead><tr><th>模型</th><th>已记录 / 200</th><th>已评分</th><th>响应/程序失败 / 执行预算失败</th><th>严格通过</th><th>完整集通过率</th></tr></thead><tbody>')
     for item in core['references']:
