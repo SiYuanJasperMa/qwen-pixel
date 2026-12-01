@@ -157,8 +157,11 @@ def build():
         state['production']['final_qualified'] = frozen_training.get('fresh_qualified_rows', 0)
         state['frozen_training_rows'] = frozen_training.get('training_rows')
         state['training_final_frozen'] = True
-    next_training = read(BASE / 'sft_curve_data_next_v1/manifest.json')
-    next_receipt = read(BASE / 'runs/sft_next_snapshot_readback_cycle16.json')
+    next_receipt = read(BASE / 'runs/sft_next_snapshot_readback_cycle17.json')
+    next_training = read(BASE / 'sft_curve_data_next_v2/manifest.json')
+    if next_receipt.get('status') != 'passed' or not next_training:
+        next_training = read(BASE / 'sft_curve_data_next_v1/manifest.json')
+        next_receipt = read(BASE / 'runs/sft_next_snapshot_readback_cycle16.json')
     if (next_training.get('final_frozen') and next_training.get('all_tests_protected')
             and next_receipt.get('status') == 'passed'
             and next_receipt.get('train_sha256') == next_training.get('train_sha256')):

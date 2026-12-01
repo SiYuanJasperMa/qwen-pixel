@@ -178,8 +178,11 @@ def collect():
     safe_keys=['state','phase','input_rows','full_test_protection','full_test_coverage','elapsed_seconds','training_rows','final_frozen','training_started','workers','audit_version','durable_completed_rows']
     core['training_data_audit']['progress']={k:progress[k]for k in safe_keys if k in progress}
     core['training_data_audit']['progress']['counts']={k:v for k,v in progress.get('counts',{}).items()if k in ['eligible_pending_full_test_protection','excluded']}
-    next_data = read(base / 'sft_curve_data_next_v1/manifest.json')
-    next_receipt = read(base / 'runs/sft_next_snapshot_readback_cycle16.json')
+    next_data = read(base / 'sft_curve_data_next_v2/manifest.json')
+    next_receipt = read(base / 'runs/sft_next_snapshot_readback_cycle17.json')
+    if not next_data or next_receipt.get('status') != 'passed':
+        next_data = read(base / 'sft_curve_data_next_v1/manifest.json')
+        next_receipt = read(base / 'runs/sft_next_snapshot_readback_cycle16.json')
     core['next_training_data'] = ({k: next_data.get(k) for k in
         ['training_rows', 'base_training_rows', 'added_rows', 'training_started', 'train_sha256']}
         if next_receipt.get('status') == 'passed' and next_receipt.get('train_sha256') == next_data.get('train_sha256') else {})
