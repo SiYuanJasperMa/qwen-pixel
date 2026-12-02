@@ -1,0 +1,66 @@
+"""Publish the image-editing dashboard with a cloud singleton and snapshot guard."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+from dashboard_snapshot_guard import acquire_publisher_lock, verify_training_snapshot
+import dashboard_snapshot_guard as snapshot_guard
+
+ROOT = Path(os.environ.get('QWEN_PIXEL_PROJECT', Path(__file__).resolve().parents[1]))
+os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+os.environ['HF_HOME'] = str(ROOT / 'benchmarks/five_suite_20261128/runtime/dashboard_hf')
+os.environ['HF_XET_CACHE'] = str(ROOT / 'benchmarks/five_suite_20261128/runtime/dashboard_hf/xet')
+os.environ['HF_HUB_DISABLE_XET'] = '1'
+os.environ['TMPDIR'] = str(ROOT / 'benchmarks/five_suite_20261128/runtime/tmp')
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / 'scripts'))
+from build_paper_dashboard import BASE
+import build_paper_dashboard as renderer
+from publish_magicbrush_teacher_progress import token
+from huggingface_hub import HfApi
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--once', action='store_true')
+    parser.add_argument('--interval', type=int, default=300)
+    args = parser.parse_args()
+    # Retain the open descriptor for the entire process lifetime.
+    publisher_lock = acquire_publisher_lock(BASE)
+    api = HfApi(endpoint='https://hf-mirror.com', token=token())
+    while True:
+        try:
+            folder, assets = importlib.reload(renderer).build()
+            current = verify_training_snapshot(BASE, folder)
+            commit = api.upload_folder(repo_id='HuggingFriends/qwen-pixel-live', repo_type='space',
+                                       folder_path=str(folder),
+                                       allow_patterns=['index.html', 'README.md', 'progress.json', 'history.json', *sorted(assets)],
+                                       commit_message='Publish verified image editing dashboard')
+            receipt = {'updated_utc': time.time(), 'status': 'published',
+                       'url': 'https://huggingfriends-qwen-pixel-live.static.hf.space/index.html',
+                       'commit_url': str(commit.commit_url), 'commit_oid': str(commit.oid),
+                       'interval_seconds': args.interval, 'training_snapshot': current,
+                       'publisher_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                       'snapshot_guard_sha256': hashlib.sha256(Path(snapshot_guard.__file__).read_bytes()).hexdigest()}
+            (BASE / 'dashboard_publication.json').write_text(json.dumps(receipt, indent=2) + '\n')
+            print(json.dumps(receipt), flush=True)
+        except Exception as exc:
+            print(json.dumps({'status': 'publish_error', 'type': type(exc).__name__,
+                              'message': str(exc)[:300]}), flush=True)
+            if args.once:
+                raise
+        if args.once:
+            break
+        time.sleep(args.interval)
+    publisher_lock.close()
+
+
+if __name__ == '__main__':
+    main()
