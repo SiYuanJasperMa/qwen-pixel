@@ -57,6 +57,17 @@ def main():
         if code:raise RuntimeError(name+' failed with exit code '+str(code)+'; no automatic retry')
     try:
         output=Path(manifest['eval_output'])
+        if manifest.get('wait_existing_generation'):
+            deadline=time.time()+86400
+            while not (output/'generation_exit.json').exists():
+                policy()
+                existing=read(output/'generation_lifecycle.json')
+                if existing.get('status')=='failed':
+                    raise RuntimeError('Existing generation failed; preserve outputs and diagnose before recovery')
+                write(state,{**identity,'stage':'waiting_existing_vllm_generation',
+                    'generation':read(output/'generation_summary.json'),'updated':time.time()})
+                if time.time()>deadline:raise TimeoutError('Existing generation has no successful terminal receipt')
+                time.sleep(30)
         saved_generation=read(output/'generation_exit.json')
         saved_summary=read(output/'generation_summary.json')
         if manifest.get('reuse_completed_generation'):
