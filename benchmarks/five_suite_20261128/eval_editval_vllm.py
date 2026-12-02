@@ -44,6 +44,7 @@ def main():
     p.add_argument('--batch-size', type=int, default=4)
     p.add_argument('--limit', type=int, default=0)
     p.add_argument('--tasks', type=Path)
+    p.add_argument('--decode-graphs', action='store_true')
     args = p.parse_args()
     base = args.project / 'benchmarks/five_suite_20261128'
     os.environ['CUDA_VISIBLE_DEVICES'] = args.gpu
@@ -88,6 +89,7 @@ def main():
         'decode_policy':'deterministic greedy', 'temperature':0, 'seed':42,
         'vllm_version':vllm.__version__, 'torch_version':str(torch.__version__),
         'batch_size':args.batch_size, 'tensor_parallel':args.tensor_parallel,
+        'cudagraph_mode':'FULL_DECODE_ONLY' if args.decode_graphs else 'NONE',
         'scope':'engineering_canary' if args.limit else 'validation_comparison'}
     if (args.out / 'eval_run.json').exists() and json.loads((args.out / 'eval_run.json').read_text()) != identity:
         raise ValueError('Existing evaluation identity differs')
@@ -99,11 +101,15 @@ def main():
     engine = LLM(model=args.model, tokenizer=processor_path, dtype='bfloat16',
         tensor_parallel_size=args.tensor_parallel, max_model_len=16384,
         max_num_seqs=args.batch_size, max_num_batched_tokens=4096,
-        gpu_memory_utilization=.92, enforce_eager=True, enable_sleep_mode=False,
+        gpu_memory_utilization=.92, enforce_eager=not args.decode_graphs, enable_sleep_mode=False,
         enable_lora=bool(args.adapter), max_lora_rank=16, max_loras=1,
         limit_mm_per_prompt={'image':1, 'video':0},
         mm_processor_kwargs={'size':{'shortest_edge':262144, 'longest_edge':262144}},
-        generation_config='vllm', seed=42, disable_log_stats=False)
+        generation_config='vllm', seed=42, disable_log_stats=False,
+        compilation_config={'mode':0,'cudagraph_mode':'FULL_DECODE_ONLY',
+            'cudagraph_capture_sizes':list(range(1,args.batch_size+1)),
+            'max_cudagraph_capture_size':args.batch_size} if args.decode_graphs else None,
+        kernel_config={'enable_jit_warmup':False})
     write(args.out / 'model_ready.json', {**identity, 'ready_at':time.time()})
     request = LoRARequest('lora-epoch1', 1, args.adapter) if args.adapter else None
     params = SamplingParams(temperature=0, top_p=1, max_tokens=6144,
