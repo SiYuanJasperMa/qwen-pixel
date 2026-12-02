@@ -74,6 +74,8 @@ def main():
         'tokens':sum(counts),'tokens_per_response':counts,'elapsed_seconds':elapsed,
         'aggregate_tokens_per_second':sum(counts)/elapsed,'batch_size':4,
         'compilation_config':config,'benchmark_answers_repeated':0,
+        'effective_cudagraph_mode':engine.llm_engine.vllm_config.compilation_config.cudagraph_mode.name,
+        'effective_compile_mode':int(engine.llm_engine.vllm_config.compilation_config.mode),
         'script_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
     (args.out/'result.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result),flush=True)
 
