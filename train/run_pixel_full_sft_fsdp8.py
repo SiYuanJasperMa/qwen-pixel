@@ -148,6 +148,7 @@ def main():
     if (args.output/'metrics.jsonl').exists():
         raise ValueError('Fresh full-SFT output required; no blind relaunch')
     from transformers import AutoConfig,AutoModelForImageTextToText,AutoProcessor
+    import transformers
     from run_pixel_sft import read_rows,encode
     rows=read_rows(args.data)
     if len(rows)!=20120 or len(rows)%world:
@@ -191,7 +192,7 @@ def main():
         'dataset_rows':len(rows),'data_sha256':args.expected_data_sha256,'planned_passes':1.,
         'master_dtype':'float32','compute_dtype':'bfloat16','optimizer_state_dtype':'float32',
         'lr':args.lr,'warmup_steps':args.warmup_steps,'assistant_only_loss':True,'ce_chunk_size':args.ce_chunk_size,
-        'trainer_sha256':sha(__file__),'torch':str(torch.__version__),'seed':args.seed,
+        'trainer_sha256':sha(__file__),'torch':str(torch.__version__),'transformers':transformers.__version__,'seed':args.seed,
         'image_max_pixels':args.image_max_pixels,'max_seq_len':args.max_seq_len,'ready_at':time.time()}
     write(args.output/f'model_ready_rank{rank}.json',identity)
     print(json.dumps({'MODEL_READY':identity,'rank':rank}),flush=True)

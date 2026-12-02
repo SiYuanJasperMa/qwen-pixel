@@ -44,6 +44,14 @@ def main():
                 'includes_vision':True,'code_commit':m['code_commit']})
             command=[*m['vllm_prefix'],m['eval_script'],'--project',str(root),'--model',str(marker.parent),
                      '--name',name,'--out',str(output),'--gpu',str(m['eval_gpu']),'--batch-size','4']
+            free_deadline=time.time()+21600
+            while True:
+                used=int(subprocess.check_output(['nvidia-smi','--id='+str(m['eval_gpu']),
+                    '--query-gpu=memory.used','--format=csv,noheader,nounits'],text=True).strip())
+                if used<1024:break
+                write(state,{'stage':'waiting_eval_gpu','gpu':m['eval_gpu'],'memory_used_mib':used,'updated':time.time()})
+                if time.time()>free_deadline:raise TimeoutError('Checkpoint evaluation GPU remains occupied')
+                time.sleep(30)
             write(state,{'stage':'evaluating_checkpoint','step':step,'command':command,'completed':completed,'updated':time.time()})
             with (output/'generation.log').open('ab') as log:
                 child=subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)

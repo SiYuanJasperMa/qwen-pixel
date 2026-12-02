@@ -83,6 +83,14 @@ def main():
             if time.time()>deadline:raise TimeoutError('LoRA-vLLM quality denominator remains open; no training started')
             time.sleep(30)
         write(state.with_name('lora_vllm_comparison_complete.json'),summary)
+        free_deadline=time.time()+21600
+        while True:
+            used=[int(v) for v in subprocess.check_output(['nvidia-smi','--query-gpu=memory.used',
+                '--format=csv,noheader,nounits'],text=True).splitlines()]
+            if len(used)==8 and all(v<1024 for v in used):break
+            write(state,{**identity,'stage':'waiting_eight_training_gpus','memory_used_mib':used,'updated':time.time()})
+            if time.time()>free_deadline:raise TimeoutError('Eight training GPUs did not become available')
+            policy();time.sleep(30)
         # This process runs in the same eight-GPU worker. Generation has exited
         # before full SFT starts, leaving all eight GPUs available to training.
         phase('full_parameter_sft27',manifest['train_command'])
