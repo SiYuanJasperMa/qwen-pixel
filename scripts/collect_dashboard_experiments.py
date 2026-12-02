@@ -359,6 +359,14 @@ def collect():
             'model_loaded':bool(read(folder/'model_ready.json')),
             'parallel_gpus':generation.get('parallel_gpus',1),
             'parallel_loaded':sum(bool(read(p)) for p in folder.glob('parallel_shards/gpu*/generated/model_ready.json'))})
+    core['historical_sft_references'] = [row for row in core['references'] if row['name']=='Qwen-Pixel-SFT-27B']
+    core['references'] = [row for row in core['references'] if row['name']!='Qwen-Pixel-SFT-27B']
+    retained_eval = base/'runs/editval200_v1/SFT-Qwen3.8-27B-core_sft_full_v3-e1.00-step10060-vllm032-v1'
+    final = read(retained_eval/'verified_final_evaluation.json')
+    if final.get('final_comparison_ready') and final.get('completed')==200:
+        core['references'].append({'name':'27B LoRA · 1 epoch（当前对照，vLLM）','summary':final,'ready':True})
+    core['references'].append({'name':'27B 全量 · 尚无完成评测','summary':{
+        'completed':0,'image_pass':None,'overall_pass_rate':None},'ready':False})
     return {'checked': dt.datetime.now(dt.timezone.utc).isoformat(), 'sft': sft, 'ratios': ratios,
             'rl_runs': rl_runs, 'deterministic': deterministic, 'legacy_rl': legacy, 'rgb': rgb,
             'core': core,
