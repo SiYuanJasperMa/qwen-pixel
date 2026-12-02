@@ -60,7 +60,8 @@ def main():
         enforce_eager=args.mode=='eager',enable_sleep_mode=False,enable_lora=True,max_lora_rank=16,
         max_loras=1,limit_mm_per_prompt={'image':1,'video':0},
         mm_processor_kwargs={'size':{'shortest_edge':262144,'longest_edge':262144}},
-        generation_config='vllm',seed=42,compilation_config=config)
+        generation_config='vllm',seed=42,compilation_config=config,
+        kernel_config={'enable_jit_warmup':False})
     request=LoRARequest('retained-epoch1-speed',1,args.adapter)
     warm=SamplingParams(temperature=0,max_tokens=16,min_tokens=16,ignore_eos=True,seed=42)
     engine.generate(prompts,warm,lora_request=request,use_tqdm=False)
