@@ -308,6 +308,43 @@ def collect():
             'worker_hardware': partition.get('worker_hardware'),
             'recorded': len(list((directory / 'generated/cases').glob('*/result.json'))),
             'model_loaded': bool(ready), 'lifecycle': public_lifecycle(read(directory / 'worker_lifecycle.json'))})
+    policy = read(ROOT / 'TRAINING_POLICY.json')
+    core['training_policy'] = {k: policy.get(k) for k in ['lora_epoch_limit', 'allow_lora_continuation',
+        'allow_rl', 'full_sft_27b_authorized', 'full_sft_planned_epochs', 'preserve_lora_epoch1']}
+    if policy.get('preserve_lora_epoch1'):
+        # Older distributed continuation is history, never the active one-epoch
+        # comparison. Its curve cannot silently replace the retained baseline.
+        retained = [r for r in new_metrics if (r.get('dataset_passes') or 0) <= 1.000001]
+        core['long_sft'].update(phase='retained_lora_epoch1', planned_epochs=1,
+            latest={k: retained[-1].get(k) for k in ['step','loss','supervised_tokens','dataset_passes']} if retained else {},
+            curve=[[retained[i]['supervised_tokens'], sum(r['loss'] for r in retained[max(0,i-29):i+1])/len(retained[max(0,i-29):i+1])]
+                   for i in sorted(set([*range(0,len(retained),10),len(retained)-1])) if i >= 0])
+        core['qwen9_long_sft']['phase'] = 'retained_lora_epoch1'
+        core['eight_gpu_sft']['active_training'] = False
+    full_pointer = read(base / 'runs/current_full_sft27_training.json')
+    full_name = full_pointer.get('run_name', 'full_sft27_native_fsdp8_v1')
+    full_dir = base / 'runs' / full_name / 'train'
+    full_metrics = lines(full_dir / 'metrics.jsonl')
+    full_ready = [read(p) for p in full_dir.glob('model_ready_rank*.json')]
+    full_gradient = read(full_dir / 'gradient_check.json')
+    full_lifecycle = public_lifecycle(read(base / 'runs' / (full_name + '.json')))
+    core['full_sft27'] = {'run_name':full_name, 'priority':'highest', 'gpu_count':8,
+        'planned_epochs':policy.get('full_sft_planned_epochs',1), 'training_rows':20120,
+        'phase':'training' if full_metrics and full_gradient.get('nonzero_update') else
+                'loading' if full_ready else 'not_started',
+        'lifecycle':full_lifecycle, 'loaded_ranks':len(full_ready),
+        'nonzero_update_verified':full_gradient.get('nonzero_update') is True,
+        'vision_update_verified':full_gradient.get('includes_vision') is True,
+        'latest':{k:full_metrics[-1].get(k) for k in ['step','loss','supervised_tokens','dataset_passes','global_batch']} if full_metrics else {},
+        'curve':[[full_metrics[i]['supervised_tokens'],sum(r['loss'] for r in full_metrics[max(0,i-29):i+1])/len(full_metrics[max(0,i-29):i+1])]
+                 for i in sorted(set([*range(0,len(full_metrics),10),len(full_metrics)-1])) if i>=0],
+        'checkpoints':[read(p) for p in sorted(full_dir.glob('checkpoint-*/checkpoint_complete.json'))]}
+    core['vllm_evaluations'] = []
+    for folder in sorted((base/'runs/editval200_v1').glob('SFT-*-vllm*')):
+        identity = read(folder/'eval_run.json'); generation = read(folder/'generation_summary.json')
+        core['vllm_evaluations'].append({'name':folder.name,'engine':'vllm','scheduled':identity.get('scheduled',200),
+            'generated':generation.get('recorded',0),'generation_complete':generation.get('complete') is True,
+            'model_loaded':bool(read(folder/'model_ready.json'))})
     return {'checked': dt.datetime.now(dt.timezone.utc).isoformat(), 'sft': sft, 'ratios': ratios,
             'rl_runs': rl_runs, 'deterministic': deterministic, 'legacy_rl': legacy, 'rgb': rgb,
             'core': core,
