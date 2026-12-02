@@ -350,7 +350,11 @@ def collect():
         'latest':{k:full_metrics[-1].get(k) for k in ['step','loss','supervised_tokens','dataset_passes','global_batch']} if full_metrics else {},
         'curve':[[full_metrics[i]['supervised_tokens'],sum(r['loss'] for r in full_metrics[max(0,i-29):i+1])/len(full_metrics[max(0,i-29):i+1])]
                  for i in sorted(set([*range(0,len(full_metrics),10),len(full_metrics)-1])) if i>=0],
-        'checkpoints':[read(p) for p in sorted(full_dir.glob('checkpoint-*/checkpoint_complete.json'))]}
+        'checkpoints':[read(p) for p in sorted(full_dir.glob('checkpoint-*/checkpoint_complete.json'))],
+        'checkpoint_exports':[{'step':int(folder.name.split('-')[-1]),
+            'complete':bool(read(folder/'checkpoint_complete.json')),
+            'written_weight_shards':len(list(folder.glob('model-*-of-*.safetensors')))}
+            for folder in sorted(full_dir.glob('checkpoint-*')) if folder.is_dir()]}
     core['vllm_evaluations'] = []
     for folder in sorted((base/'runs/editval200_v1').glob('SFT-*-vllm*')):
         identity = read(folder/'eval_run.json'); generation = read(folder/'generation_summary.json')
@@ -365,8 +369,17 @@ def collect():
     final = read(retained_eval/'verified_final_evaluation.json')
     if final.get('final_comparison_ready') and final.get('completed')==200:
         core['references'].append({'name':'27B LoRA · 1 epoch（当前对照，vLLM）','summary':final,'ready':True})
-    core['references'].append({'name':'27B 全量 · 尚无完成评测','summary':{
-        'completed':0,'image_pass':None,'overall_pass_rate':None},'ready':False})
+    full_quality = [row for row in core['checkpoint_quality']
+                    if full_name in row.get('name','')
+                    and row.get('training_data_sha256') == policy.get('comparison_data_sha256')]
+    if full_quality:
+        latest_full = max(full_quality, key=lambda row:row.get('step') or 0)
+        core['references'].append({'name':f"27B 全量 · step {latest_full['step']}（vLLM）",
+            'summary':latest_full, 'ready':latest_full.get('final_comparison_ready') is True})
+    else:
+        core['references'].append({'name':'27B 全量 · 尚无完成评测','summary':{
+            'completed':0,'judged':None,'method_failures':None,'image_pass':None,
+            'overall_pass_rate':None},'ready':False})
     return {'checked': dt.datetime.now(dt.timezone.utc).isoformat(), 'sft': sft, 'ratios': ratios,
             'rl_runs': rl_runs, 'deterministic': deterministic, 'legacy_rl': legacy, 'rgb': rgb,
             'core': core,
