@@ -517,5 +517,11 @@ def build():
     return OUT, references
 
 
+def build():
+    # Keep the existing publisher interface and use the concise progress page.
+    from build_training_dashboard import build as build_current_training_page
+    return build_current_training_page()
+
+
 if __name__ == '__main__':
     build()
