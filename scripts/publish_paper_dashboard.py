@@ -12,6 +12,8 @@ from pathlib import Path
 
 from dashboard_snapshot_guard import acquire_publisher_lock, verify_training_snapshot
 import dashboard_snapshot_guard as snapshot_guard
+import build_training_dashboard as renderer
+from build_training_dashboard import BASE
 
 ROOT = Path(os.environ.get('QWEN_PIXEL_PROJECT', Path(__file__).resolve().parents[1]))
 os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
@@ -21,8 +23,6 @@ os.environ['HF_HUB_DISABLE_XET'] = '1'
 os.environ['TMPDIR'] = str(ROOT / 'benchmarks/five_suite_20261128/runtime/tmp')
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / 'scripts'))
-from build_paper_dashboard import BASE
-import build_paper_dashboard as renderer
 from publish_magicbrush_teacher_progress import token
 from huggingface_hub import HfApi
 
