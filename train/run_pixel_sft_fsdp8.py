@@ -96,7 +96,8 @@ def wrap(model, layer_types, device):
         parameter.data = parameter.data.to(device)
     wrapped = FSDP(model, auto_wrap_policy=policy, ignored_states=ignored,
         device_id=device, sharding_strategy=ShardingStrategy.FULL_SHARD,
-        use_orig_params=False, sync_module_states=True, limit_all_gathers=True)
+        use_orig_params=False, sync_module_states=True, limit_all_gathers=False,
+        backward_prefetch=None, forward_prefetch=False)
     apply_activation_checkpointing(wrapped,
         checkpoint_wrapper_fn=functools.partial(checkpoint_wrapper, checkpoint_impl=CheckpointImpl.NO_REENTRANT),
         check_fn=lambda module: type(module) in layer_types)
