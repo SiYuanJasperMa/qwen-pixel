@@ -259,6 +259,33 @@ def collect():
     core['long_sft']['curve'] = [[new_metrics[i]['supervised_tokens'],
         sum(r['loss'] for r in new_metrics[max(0, i-29):i+1]) / len(new_metrics[max(0, i-29):i+1])]
         for i in sorted(set([*range(0, len(new_metrics), 10), len(new_metrics)-1])) if i >= 0]
+    fsdp_pointer = read(base / 'runs/current_fsdp8_training.json')
+    if fsdp_pointer:
+        fsdp_name = fsdp_pointer['run_name']
+        smoke_name = fsdp_pointer['smoke_name']
+        fsdp_dir, smoke_dir = base / 'runs' / fsdp_name / 'train', base / 'runs' / smoke_name / 'train'
+        fsdp_metrics = lines(fsdp_dir / 'metrics.jsonl')
+        smoke_metrics = lines(smoke_dir / 'metrics.jsonl')
+        ready = [read(p) for p in fsdp_dir.glob('model_ready_rank*.json')]
+        smoke_ready = [read(p) for p in smoke_dir.glob('model_ready_rank*.json')]
+        lifecycle = public_lifecycle(read(base / 'runs' / (fsdp_name + '.json')))
+        smoke_lifecycle = public_lifecycle(read(base / 'runs' / (smoke_name + '.json')))
+        verified = read(fsdp_dir / 'gradient_check.json').get('nonzero_update') is True
+        core['eight_gpu_sft'] = {'priority': 'highest', 'gpu_count': 8, 'hardware': 'A800',
+            'commit_sha': fsdp_pointer['commit_sha'], 'lifecycle': lifecycle,
+            'loaded_ranks': len(ready), 'optimizer_updates': len(fsdp_metrics),
+            'nonzero_update_verified': verified, 'global_batch': 8, 'source_global_batch': 2,
+            'smoke': {'lifecycle': smoke_lifecycle, 'loaded_ranks': len(smoke_ready),
+                      'optimizer_updates': len(smoke_metrics),
+                      'nonzero_update_verified': read(smoke_dir / 'gradient_check.json').get('nonzero_update') is True,
+                      'checkpoint_saved': bool(read(smoke_dir / 'summary.json').get('checkpoint'))}}
+        if fsdp_metrics and verified and len(ready) == 8:
+            source = ready[0]['source_sample_occurrences']
+            combined = [r for r in new_metrics if r.get('optimized_sample_occurrences', 0) <= source] + fsdp_metrics
+            core['long_sft'].update(run_name=fsdp_name, phase='eight_gpu_training',
+                latest={k: fsdp_metrics[-1].get(k) for k in ['step', 'loss', 'supervised_tokens', 'dataset_passes', 'global_batch', 'distributed_updates']},
+                curve=[[combined[i]['supervised_tokens'], sum(r['loss'] for r in combined[max(0, i-29):i+1]) / len(combined[max(0, i-29):i+1])]
+                       for i in sorted(set([*range(0, len(combined), 10), len(combined)-1])) if i >= 0])
     q9_metrics = lines(base / 'runs/core_sft_qwen9_v1/train/metrics.jsonl')
     q9_launch = read(base / 'runs/core_sft_qwen9_v1/launch.json')
     core['qwen9_long_sft'] = {
