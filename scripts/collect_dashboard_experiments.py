@@ -362,8 +362,14 @@ def collect():
     core['vllm_evaluations'] = []
     for folder in sorted((base/'runs/editval200_v1').glob('SFT-*-vllm*')):
         identity = read(folder/'eval_run.json'); generation = read(folder/'generation_summary.json')
+        source = read(folder/'checkpoint_source.json')
+        grades = [read(p) for p in (base/'runs/paper_checkpoint_scores_v3/editval'/folder.name).glob('*.json')]
         core['vllm_evaluations'].append({'name':folder.name,'engine':'vllm','scheduled':identity.get('scheduled',200),
             'generated':generation.get('recorded',0),'generation_complete':generation.get('complete') is True,
+            'step':source.get('step'),'dataset_passes':source.get('dataset_passes'),
+            'answers_saved':len(list((folder/'cases').glob('*/visible_answer.txt'))),
+            'calls_started':len(list((folder/'cases').glob('*/call_started.json'))),
+            'quality_judged':sum(row.get('status')=='judged' for row in grades),
             'model_loaded':bool(read(folder/'model_ready.json')),
             'parallel_gpus':generation.get('parallel_gpus',1),
             'parallel_loaded':sum(bool(read(p)) for p in folder.glob('parallel_shards/gpu*/generated/model_ready.json'))})

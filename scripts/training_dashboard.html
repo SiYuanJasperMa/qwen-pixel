@@ -35,6 +35,8 @@ render = function(){
   const exporting=(f.checkpoint_exports||[]).filter(r=>!r.complete);
   if(exporting.length)$('training-priority').textContent+=' checkpoint '+(f.phase==='failed'?'保存中断':'保存中')+'：'+exporting.map(r=>'step '+fmt(r.step)+'，已写 '+fmt(r.written_weight_shards)+' 个权重分片，完整标记未出现').join('；')+'。';
   $('sft-note').textContent='全量 checkpoint：约 0.25 / 0.5 / 1 轮，统一用 vLLM 评测。LoRA 一轮 HF 与 vLLM 结果单独保留，生成与判分分别计数。';
+  const fullEvals=(c.vllm_evaluations||[]).filter(r=>r.name.includes(f.run_name||'full_sft27_native_fsdp8'));
+  if(fullEvals.length)$('sft-note').textContent+=' 当前全量评测：'+fullEvals.map(r=>'step '+fmt(r.step)+'，'+(r.model_loaded?'模型已加载':'模型加载中')+'；答复落盘 '+fmt(r.answers_saved)+' / '+fmt(r.scheduled)+'，执行完成 '+fmt(r.generated)+' / '+fmt(r.scheduled)+'，图像已评分 '+fmt(r.quality_judged)+' / '+fmt(r.scheduled)).join('；')+'。完整质量结果另行统计。';
   $('references').innerHTML=c.references.map(r=>`<tr><td>${esc(r.name)}</td><td>${r.summary.completed==null?'待核验':fmt(r.summary.completed)} / 200</td><td>${r.summary.judged==null?'待核验':fmt(r.summary.judged)}</td><td>${r.summary.method_failures==null?'待核验':fmt(r.summary.method_failures)+(r.summary.execution_budget_failures?'（另 '+fmt(r.summary.execution_budget_failures)+' 执行预算失败）':'')}</td><td>${r.summary.image_pass==null?'未测':fmt(r.summary.image_pass)}</td><td>${rate(r.summary.overall_pass_rate)}</td></tr>`).join('');
   $('archive').innerHTML += '<p>旧探索 LoRA：12,006 条、step 1,343、约 8M tokens；9 / 200（4.5%）。当前一轮 LoRA 对照是 20,120 条、step 10,060、15 / 200（7.5%），两组独立保留。</p>';
   $('rl-updates').textContent='已暂停 · 当前优先全量 SFT';
