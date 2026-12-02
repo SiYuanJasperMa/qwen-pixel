@@ -32,7 +32,12 @@ def main():
     p=argparse.ArgumentParser();p.add_argument('--manifest',type=Path,required=True);a=p.parse_args()
     manifest=read(a.manifest);project=Path(manifest['project']);base=project/'benchmarks/five_suite_20261128'
     state=Path(manifest['campaign_state'])
-    lock=(base/'runtime/full_sft27_campaign.lock').open('a');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    lock=(base/'runtime/full_sft27_campaign.lock').open('a')
+    if manifest.get('wait_existing_generation'):
+        print(json.dumps({'waiting_existing_campaign_lock':True,'pid':os.getpid()}),flush=True)
+        fcntl.flock(lock,fcntl.LOCK_EX)
+    else:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     identity={'manifest_sha256':hashlib.sha256(a.manifest.read_bytes()).hexdigest(),
               'controller_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),'pid':os.getpid()}
     if state.exists():raise ValueError('Existing campaign: inspect before any relaunch')
