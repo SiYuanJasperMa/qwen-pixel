@@ -116,7 +116,7 @@ def main():
         while True:
             used=[int(v) for v in subprocess.check_output(['nvidia-smi','--query-gpu=memory.used',
                 '--format=csv,noheader,nounits'],text=True).splitlines()]
-            if len(used)==8 and all(v<1024 for v in used):break
+            if len(used)==8 and all(v<5500 for v in used):break
             write(state,{**identity,'stage':'waiting_eight_training_gpus','memory_used_mib':used,'updated':time.time()})
             if time.time()>free_deadline:raise TimeoutError('Eight training GPUs did not become available')
             policy();time.sleep(30)

@@ -54,7 +54,22 @@ def main():
     if lifecycle['command']!=original['eval_command']:raise ValueError('Generator command identity differs')
     write(state,{'stage':'waiting_completed_batch','generator_pid':pid,'updated':time.time()})
     deadline=time.time()+7200;group=0;retained=0
-    while time.time()<deadline:
+    if m.get('resume_handover_state'):
+        saved=read(m['resume_handover_state']);retained=saved.get('retained',0)
+        if saved.get('stage')!='safe_handover' or saved.get('inflight')!=0 or not 0<retained<200 or retained%4:
+            raise ValueError('Recovery requires a verified closed batch handover')
+        started=[t['id'] for t in tasks if (out/'cases'/t['id']/'call_started.json').exists()]
+        if started!=[t['id'] for t in tasks[:retained]]:
+            raise ValueError('Recovery would repeat or lose an already dispatched case')
+        for t in tasks[:retained]:
+            folder=out/'cases'/t['id'];result=read(folder/'result.json')
+            if (not (folder/'visible_answer.txt').exists() or not read(folder/'call_metadata.json')
+                    or result.get('source_sha256')!=t['source_sha256'] or result.get('instruction')!=t['instruction']):
+                raise ValueError('Retained reply / execution outcome is incomplete')
+        if read(generation_lifecycle).get('exit_code')!=-15:
+            raise ValueError('Previous generator stop has no verified terminal receipt')
+        write(state,{'stage':'verified_handover_recovery','retained':retained,'inflight':0,'updated':time.time()})
+    while time.time()<deadline and not retained:
         if read(generation_lifecycle).get('status')!='running':
             raise RuntimeError('Generator exited before a safe handover; no automatic repeated calls')
         if group>=50:raise RuntimeError('Serial generation already complete; use its existing campaign')
@@ -102,13 +117,13 @@ def main():
             try:os.kill(pid,signal.SIGCONT)
             except ProcessLookupError:pass
             raise
-    else:raise TimeoutError('No verified closed batch; original generation remains untouched')
+    if not retained:raise TimeoutError('No verified closed batch; original generation remains untouched')
     exit_deadline=time.time()+180
     while time.time()<exit_deadline:
         previous=read(generation_lifecycle)
         used=[int(v) for v in subprocess.check_output(['nvidia-smi','--query-gpu=memory.used',
                     '--format=csv,noheader,nounits'],text=True).splitlines()]
-        if previous.get('exit_code') is not None and len(used)==8 and all(v<1024 for v in used):break
+        if previous.get('exit_code') is not None and len(used)==8 and all(v<5500 for v in used):break
         time.sleep(2)
     else:raise RuntimeError('Old generator exit / eight free GPUs unverified; no shard launched')
     continuation=read(m['continuation_manifest'])
