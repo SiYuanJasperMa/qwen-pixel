@@ -89,7 +89,7 @@ def export(model,processor,config,output,step,occurrences,tokens,identity,optimi
         from safetensors.torch import save_file
         mapping={}; shards=[]; current={}; size=0
         for name,value in weights.items():
-            value=value.detach().to(dtype=torch.bfloat16).contiguous()
+            value=value.detach().to(dtype=torch.bfloat16 if value.is_floating_point() else value.dtype).contiguous()
             nbytes=value.numel()*value.element_size()
             if current and size+nbytes>4*1024**3:
                 shards.append(current);current={};size=0

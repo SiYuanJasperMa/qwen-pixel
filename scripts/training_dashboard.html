@@ -24,7 +24,7 @@ async function refresh(){try{const r=await fetch('progress.json?t='+Date.now(),{
 const baseRender = render;
 render = function(){
   baseRender();
-  const c=data.experiments.core,f=c.full_sft27||{},v=c.vllm_evaluations||[],l=c.long_sft.latest||{};
+  const c=data.experiments.core,f=c.full_sft27||{},v=(c.vllm_evaluations||[]).filter(r=>r.name.includes('core_sft_full_v3')),l=c.long_sft.latest||{};
   const running=f.phase==='training' && f.lifecycle?.status==='running';
   const status=running?'训练中':f.phase==='training'?'已有更新，进程已退出':f.phase==='loading'?'加载中':'尚未启动';
   $('cards').innerHTML=[['27B 全量 · 最高优先级',status,'8×A800 · '+(f.latest?.dataset_passes||0).toFixed(3)+' / 1 轮'],['27B LoRA · 已保留','1 epoch','step '+fmt(l.step)+' · 停止续训'],['LoRA 一轮 vLLM 生成',fmt(v[0]?.generated)+' / 200',v[0]?.model_loaded?'模型已加载；质量评分另计':'环境准备 / 模型加载待完成'],['冻结对照训练集',fmt(data.frozen_training_rows),'下一版合格库存 '+fmt(data.next_frozen_training_rows)]].map(x=>`<article class="card"><div class="label">${x[0]}</div><div class="big">${x[1]}</div><div class="small">${x[2]}</div></article>`).join('');
