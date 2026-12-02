@@ -83,7 +83,7 @@ def build():
     progress_files = list((BASE / 'runs').glob('progress_cycle*.json'))
     latest_progress = read(max(progress_files, key=lambda path: path.stat().st_mtime)) if progress_files else {}
     state['formal_rl_updates'] = latest_progress.get('formal_rl_updates')
-    state['refresh_interval_seconds'] = 60
+    state['refresh_interval_seconds'] = 300
     state['formal_refresh_interval_seconds'] = 900
     # Keep official graders separate from the common four-dimension evaluation.
     for key, folder in [('gedit_awq_metrics', 'gedit_awq_metrics_v1'),
