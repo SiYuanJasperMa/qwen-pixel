@@ -21,11 +21,14 @@ def main():
     rank=int(os.environ['LOCAL_RANK'])
     torch.cuda.set_device(rank)
     device=torch.device('cuda',rank)
-    dist.init_process_group('nccl',timeout=timedelta(seconds=3),device_id=device)
+    # Communicator initialization can take seconds; shorten only the later
+    # collective timeout, after both ranks have completed their warmup.
+    dist.init_process_group('nccl',timeout=timedelta(seconds=120),device_id=device)
     group=create_checkpoint_io_group(30) if args.mode=='gloo' else None
     value=torch.ones(1,device=device)
     dist.all_reduce(value)
     torch.cuda.synchronize()
+    dist.distributed_c10d._set_pg_timeout(timedelta(seconds=3))
     if rank==0:time.sleep(8)
     if group is not None:wait_for_checkpoint_io(group)
     else:dist.barrier()
