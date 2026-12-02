@@ -171,6 +171,7 @@ def main():
     if not vision or any(not p.requires_grad for p in native.parameters()):
         raise ValueError('All native parameters, including vision, must train')
     model=FullSFTModel(native,args.ce_chunk_size)
+    del native
     layer_types={type(m) for m in model.modules() if type(m).__name__.endswith(('DecoderLayer','VisionBlock'))}
     wrap_types=layer_types|{AssistantHead}|{type(m) for m in model.modules() if type(m).__name__=='Qwen3_5VisionModel'}
     def init_empty(module):

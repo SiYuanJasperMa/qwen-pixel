@@ -43,6 +43,7 @@ def main():
     p.add_argument('--tensor-parallel', type=int, default=1)
     p.add_argument('--batch-size', type=int, default=4)
     p.add_argument('--limit', type=int, default=0)
+    p.add_argument('--tasks', type=Path)
     args = p.parse_args()
     base = args.project / 'benchmarks/five_suite_20261128'
     os.environ['CUDA_VISIBLE_DEVICES'] = args.gpu
@@ -65,7 +66,7 @@ def main():
     from vllm import LLM, SamplingParams
     from vllm.lora.request import LoRARequest
     import vllm
-    tasks_path = base / 'inputs/editval200_v1/tasks.jsonl'
+    tasks_path = args.tasks or base / 'inputs/editval200_v1/tasks.jsonl'
     freeze = json.loads((tasks_path.parent / 'manifest.json').read_text())
     if sha(tasks_path) != freeze['tasks_sha256']:
         raise ValueError('Frozen validation tasks changed')
