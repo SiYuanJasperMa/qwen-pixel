@@ -13,4 +13,11 @@ def confirmed_protocol_failure(generation):
     error = str(generation.get('error') or (generation.get('execution') or {}).get('error') or '')
     if '_UFuncOutputCastingError:' in error:
         return 'completed_program_numpy_cast_error'
+    meta = generation.get('call_metadata') or {}
+    execution = generation.get('execution') or {}
+    if (execution.get('status') == 'failed' and type(meta.get('output_tokens')) is int
+            and meta['output_tokens'] > 0 and not meta.get('truncated')
+            and all(marker in error for marker in
+                    ['PIL.Image.DecompressionBombError:', 'ImageFont.py', 'getmask2', 'self.font.render'])):
+        return 'completed_program_font_render_exceeds_PIL_pixel_limit'
     return None
