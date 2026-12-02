@@ -2,6 +2,7 @@
 from __future__ import annotations
 import datetime as dt
 import html
+import hashlib
 import json
 from pathlib import Path
 
@@ -360,6 +361,8 @@ def collect():
             'written_weight_shards':len(list(folder.glob('model-*-of-*.safetensors')))}
             for folder in sorted(full_dir.glob('checkpoint-*')) if folder.is_dir()]}
     core['vllm_evaluations'] = []
+    validation_file = base/'inputs/editval200_v1/tasks.jsonl'
+    validation_sha = hashlib.sha256(validation_file.read_bytes()).hexdigest() if validation_file.exists() else None
     for folder in sorted((base/'runs/editval200_v1').glob('SFT-*-vllm*')):
         identity = read(folder/'eval_run.json'); generation = read(folder/'generation_summary.json')
         source = read(folder/'checkpoint_source.json')
@@ -373,6 +376,41 @@ def collect():
             'model_loaded':bool(read(folder/'model_ready.json')),
             'parallel_gpus':generation.get('parallel_gpus',1),
             'parallel_loaded':sum(bool(read(p)) for p in folder.glob('parallel_shards/gpu*/generated/model_ready.json'))})
+        case_ids = identity.get('case_ids', [])
+        if (full_name in folder.name and len(case_ids)==len(set(case_ids))==200
+                and identity.get('tasks_sha256')==validation_sha
+                and source.get('training_data_sha256')==policy.get('comparison_data_sha256')
+                and source.get('method')=='full_parameter_sft'
+                and identity.get('model')==source.get('checkpoint')
+                and source.get('checkpoint')==str(full_dir/f"checkpoint-{source.get('step')}")):
+            verified = read(folder/'verified_final_evaluation.json')
+            if (verified.get('final_comparison_ready') is True and verified.get('completed')==200
+                    and verified.get('tasks_sha256')==validation_sha):
+                continue
+            rows = [row for row in grades if row]
+            if (any(row.get('case_id') not in case_ids or row.get('model')!=folder.name for row in rows)
+                    or len(rows)!=len({row['case_id'] for row in rows})):
+                continue
+            judged = failures = budget_failures = passed = 0
+            for row in rows:
+                if row.get('status')=='judged':
+                    judge = row.get('judge', {})
+                    fields = ['instruction_adherence','preservation','visual_quality','target_extent_score']
+                    if (not all(type(judge.get(k)) in (int,float) and 1<=judge[k]<=5 for k in fields)
+                            or type(judge.get('target_extent_complete')) is not bool):
+                        continue
+                    judged += 1
+                    passed += all(judge[k]>=4 for k in fields) and judge['target_extent_complete'] is True
+                failures += row.get('status')=='method_failure'
+                budget_failures += row.get('status')=='execution_budget_failure'
+            completed = judged+failures+budget_failures
+            live = {'name':folder.name,'scheduled':200,'completed':completed,'judged':judged,
+                'method_failures':failures,'execution_budget_failures':budget_failures,'image_pass':passed,
+                'overall_pass_rate':passed/200 if completed==200 else None,'final_comparison_ready':completed==200,
+                'tasks_sha256':validation_sha, **{k:source.get(k) for k in
+                ['step','dataset_passes','training_rows','training_data_sha256']}}
+            core['checkpoint_quality'] = [row for row in core['checkpoint_quality'] if row.get('name')!=folder.name]
+            core['checkpoint_quality'].append(live)
     core['historical_sft_references'] = [row for row in core['references'] if row['name']=='Qwen-Pixel-SFT-27B']
     core['references'] = [row for row in core['references'] if row['name']!='Qwen-Pixel-SFT-27B']
     retained_eval = base/'runs/editval200_v1/SFT-Qwen3.8-27B-core_sft_full_v3-e1.00-step10060-vllm032-v1'
