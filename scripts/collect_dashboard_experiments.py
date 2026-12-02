@@ -344,7 +344,9 @@ def collect():
         identity = read(folder/'eval_run.json'); generation = read(folder/'generation_summary.json')
         core['vllm_evaluations'].append({'name':folder.name,'engine':'vllm','scheduled':identity.get('scheduled',200),
             'generated':generation.get('recorded',0),'generation_complete':generation.get('complete') is True,
-            'model_loaded':bool(read(folder/'model_ready.json'))})
+            'model_loaded':bool(read(folder/'model_ready.json')),
+            'parallel_gpus':generation.get('parallel_gpus',1),
+            'parallel_loaded':sum(bool(read(p)) for p in folder.glob('parallel_shards/gpu*/generated/model_ready.json'))})
     return {'checked': dt.datetime.now(dt.timezone.utc).isoformat(), 'sft': sft, 'ratios': ratios,
             'rl_runs': rl_runs, 'deterministic': deterministic, 'legacy_rl': legacy, 'rgb': rgb,
             'core': core,

@@ -111,6 +111,10 @@ def main():
         if previous.get('exit_code') is not None and len(used)==8 and all(v<1024 for v in used):break
         time.sleep(2)
     else:raise RuntimeError('Old generator exit / eight free GPUs unverified; no shard launched')
+    continuation=read(m['continuation_manifest'])
+    write(base/'runs/current_full_sft27_training.json',{'run_name':continuation['run_name'],
+        'commit_sha':continuation['code_commit'],'manifest':m['continuation_manifest'],
+        'priority':'highest','planned_epochs':1,'model_initialization':'native pretrained base'})
     archive=out/'handover_history'
     archive.mkdir(exist_ok=True)
     for name in ['generation_lifecycle.json','generation_summary.json']:
@@ -142,14 +146,14 @@ def main():
         workers.append((gpu,rows,shard,child,log))
         write(shard/'lifecycle.json',{'status':'running','pid':child.pid,'command':command,'scheduled':len(rows),'started_at':time.time()})
     write(out/'parallel_generation_identity.json',{'retained_completions':retained,'shard_case_ids':[[t['id'] for t in rows]for rows in allocations],
-        'outputs_per_case':1,'model_calls_repeated':0,'hardware':'8 x A800','batch_size':4,
+        'outputs_per_case':1,'model_calls_repeated':0,'hardware':str(len(workers))+' x A800','batch_size':4,
         'parent_tasks_sha256':sha(frozen),'worker_script_sha256':sha(m['eval_script']),
         'original_script_sha256':identity['script_sha256'],'protocol':identity['protocol']})
     while any(child.poll() is None for _,_,_,child,_ in workers):
         recorded=sum((out/'cases'/t['id']/'result.json').exists() for t in tasks)
         write(state,{'stage':'parallel_vllm_generation','recorded':recorded,'scheduled':200,'retained':retained,'updated':time.time()})
         write(out/'generation_summary.json',{'name':identity['name'],'scheduled':200,'recorded':recorded,
-            'complete':False,'backend':'vllm','parallel_gpus':8,'updated':time.time()})
+            'complete':False,'backend':'vllm','parallel_gpus':len(workers),'updated':time.time()})
         time.sleep(10)
     failures=[]
     for gpu,rows,shard,child,log in workers:
@@ -161,7 +165,7 @@ def main():
         if not record or record['source_sha256']!=t['source_sha256'] or record['instruction']!=t['instruction']:
             raise ValueError('Final generation coverage/input mismatch')
     write(out/'generation_summary.json',{'name':identity['name'],'scheduled':200,'recorded':200,'complete':True,
-        'statuses':dict(Counter(r['status'] for r in records)),'backend':'vllm','parallel_gpus':8,'updated':time.time()})
+        'statuses':dict(Counter(r['status'] for r in records)),'backend':'vllm','parallel_gpus':len(workers),'updated':time.time()})
     write(out/'generation_exit.json',{'exit_code':0,'scheduled':200,'finished_at':time.time(),'parallel_handover':True})
     write(state,{'stage':'generation_complete','recorded':200,'retained':retained,'model_calls_repeated':0,'updated':time.time()})
     # A separate, explicit manifest controls quality closure and full training.
