@@ -30,14 +30,14 @@ def write(path, value):
     temporary.replace(path)
 
 
-def build():
+def build(refresh_formal=True):
     OUT.mkdir(parents=True, exist_ok=True)
     seed = read(BASE / 'web_dashboard/progress.json')
     cached = read(BASE / 'runs/formal_dashboard_cache_v1.json')
     seeded = seed.get('official_suite_results', {})
     if seeded.get('updated', 0) > cached.get('updated', 0):
         cached = seeded
-    if time.time() - cached.get('updated', 0) > 900:
+    if refresh_formal and time.time() - cached.get('updated', 0) > 900:
         cached = formal.collect(BASE)
     write(BASE / 'runs/formal_dashboard_cache_v1.json', cached)
     state = dict(seed)
