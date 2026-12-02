@@ -80,7 +80,7 @@ def load_cpu(model_path, checkpoint, image_max_pixels):
     return model, processor
 
 
-def wrap(model, layer_types, device):
+def wrap(model, layer_types, device, replicated_lora=False):
     trainable_leaf = functools.partial(lambda_auto_wrap_policy,
         lambda_fn=lambda module: not list(module.children()) and
         any(p.requires_grad for p in module.parameters(recurse=False)))
@@ -89,9 +89,11 @@ def wrap(model, layer_types, device):
     boundary_types = layer_types | {type(module) for module in model.modules()
                                    if type(module).__name__ == 'Qwen3_5VisionModel'}
     transformer = functools.partial(transformer_auto_wrap_policy, transformer_layer_cls=boundary_types)
-    policy = functools.partial(_or_policy, policies=[trainable_leaf, transformer])
+    policy = transformer if replicated_lora else functools.partial(_or_policy, policies=[trainable_leaf, transformer])
     # Small frozen FP32 state (e.g. DeltaNet A_log/dt_bias) retains original dtype.
-    ignored = [p for p in model.parameters() if not p.requires_grad and p.dtype != torch.bfloat16]
+    ignored = [p for p in model.parameters() if
+               (replicated_lora and p.requires_grad) or
+               (not p.requires_grad and p.dtype != torch.bfloat16)]
     for parameter in ignored:
         parameter.data = parameter.data.to(device)
     wrapped = FSDP(model, auto_wrap_policy=policy, ignored_states=ignored,
@@ -102,6 +104,24 @@ def wrap(model, layer_types, device):
         checkpoint_wrapper_fn=functools.partial(checkpoint_wrapper, checkpoint_impl=CheckpointImpl.NO_REENTRANT),
         check_fn=lambda module: type(module) in layer_types)
     return wrapped
+
+
+def reduce_replicated_gradients(parameters, device, world):
+    """Average LoRA gradients in one packed collective, preserving unused state."""
+    used = torch.tensor([p.grad is not None for p in parameters], device=device, dtype=torch.int64)
+    dist.all_reduce(used)
+    active = [p for p, count in zip(parameters, used.tolist()) if count]
+    packed = torch.cat([(p.grad if p.grad is not None else torch.zeros_like(p)).reshape(-1)
+                        for p in active])
+    dist.all_reduce(packed); packed.div_(world)
+    offset = 0
+    for parameter in active:
+        gradient = packed[offset:offset + parameter.numel()].view_as(parameter)
+        if parameter.grad is None:
+            parameter.grad = gradient.clone()
+        else:
+            parameter.grad.copy_(gradient)
+        offset += parameter.numel()
 
 
 class TinyDecoder(torch.nn.Module):
@@ -138,6 +158,7 @@ def main():
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--max-updates', type=int, default=0)
     parser.add_argument('--checkpoint-passes', type=float, default=.25)
+    parser.add_argument('--replicated-lora', action='store_true')
     parser.add_argument('--smoke', action='store_true')
     args = parser.parse_args()
     rank = int(os.environ['RANK']); local = int(os.environ['LOCAL_RANK'])
@@ -206,10 +227,17 @@ def main():
         if not layer_types:
             raise ValueError('Cannot identify transformer decoder layers for FSDP')
     full_optimizer = named_optimizer(saved)
-    model = wrap(raw_model, layer_types, device)
-    trainable = [p for p in model.parameters() if p.requires_grad]
+    original_trainable = {n: p for n, p in raw_model.named_parameters() if p.requires_grad}
+    model = wrap(raw_model, layer_types, device, args.replicated_lora)
+    trainable = [original_trainable[n] for n in names] if args.replicated_lora else [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(trainable, lr=args.source_lr, weight_decay=.01)
-    sharded = FSDP.optim_state_dict_to_load(model, optimizer, full_optimizer)
+    if args.replicated_lora:
+        name_to_index = {name: i for i, name in enumerate(names)}
+        sharded = {'state': {name_to_index[n]: value for n, value in full_optimizer['state'].items()},
+                   'param_groups': [{**g, 'params': [name_to_index[n] for n in g['params']]}
+                                    for g in full_optimizer['param_groups']]}
+    else:
+        sharded = FSDP.optim_state_dict_to_load(model, optimizer, full_optimizer)
     optimizer.load_state_dict(sharded)
     del full_optimizer, sharded
     initial = [p.detach().clone() for p in trainable]
@@ -225,6 +253,8 @@ def main():
         'frozen_non_bf16_parameters_ignored': True,
         'lora_storage_dtype': 'float32', 'backbone_dtype': 'bfloat16',
         'initial_load_device': 'cpu' if not args.smoke else 'cuda',
+        'lora_replication': args.replicated_lora,
+        'gradient_reduction': 'packed_mean_all_reduce' if args.replicated_lora else 'fsdp_reduce_scatter',
         'trainer_sha256': sha(__file__), 'torch': str(torch.__version__)}
     write(output / ('model_ready_rank' + str(rank) + '.json'), identity)
     print(json.dumps({'MODEL_READY': identity, 'rank': rank}), flush=True)
@@ -253,7 +283,11 @@ def main():
             if not torch.isfinite(loss):
                 raise RuntimeError('Nonfinite distributed SFT loss')
             (loss / args.local_accum).backward(); losses.append(float(loss.detach()))
-        norm = model.clip_grad_norm_(1.0)
+        if args.replicated_lora:
+            reduce_replicated_gradients(trainable, device, world)
+            norm = torch.nn.utils.clip_grad_norm_(trainable, 1.0)
+        else:
+            norm = model.clip_grad_norm_(1.0)
         if not torch.isfinite(norm) or norm <= 0:
             raise RuntimeError('Invalid distributed gradient')
         occurrences += world * args.local_accum
@@ -300,7 +334,8 @@ def main():
                 with FSDP.state_dict_type(model, StateDictType.FULL_STATE_DICT,
                         FullStateDictConfig(offload_to_cpu=True, rank0_only=True)):
                     weights = model.state_dict()
-                full_opt = FSDP.optim_state_dict(model, optimizer)
+                full_opt = named_optimizer({'version': 'qwen_pixel_training_state_v1',
+                    'param_names': names, 'optimizer': optimizer.state_dict()}) if args.replicated_lora else FSDP.optim_state_dict(model, optimizer)
                 if rank == 0:
                     checkpoint.mkdir(parents=True, exist_ok=True)
                     peft_model.save_pretrained(checkpoint, state_dict=weights)
