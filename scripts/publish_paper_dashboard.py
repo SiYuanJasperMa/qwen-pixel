@@ -31,10 +31,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--once', action='store_true')
     parser.add_argument('--interval', type=int, default=300)
+    parser.add_argument('--token-file', type=Path)
     args = parser.parse_args()
     # Retain the open descriptor for the entire process lifetime.
     publisher_lock = acquire_publisher_lock(BASE)
-    api = HfApi(endpoint='https://hf-mirror.com', token=token())
+    if args.token_file:
+        if args.token_file.stat().st_mode & 0o077:
+            raise ValueError('Dashboard token file must have owner-only permissions')
+        credential = args.token_file.read_text().strip()
+    else:
+        credential = token()
+    api = HfApi(endpoint='https://hf-mirror.com', token=credential)
     while True:
         try:
             folder, assets = importlib.reload(renderer).build()
