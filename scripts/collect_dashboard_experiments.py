@@ -342,7 +342,9 @@ def collect():
     full_lifecycle = public_lifecycle(read(base / 'runs' / (full_name + '.json')))
     core['full_sft27'] = {'run_name':full_name, 'priority':'highest', 'gpu_count':8,
         'planned_epochs':policy.get('full_sft_planned_epochs',1), 'training_rows':20120,
-        'phase':'training' if full_metrics and full_gradient.get('nonzero_update') else
+        'phase':'failed' if full_lifecycle.get('status')=='failed' else
+                'complete' if read(full_dir/'summary.json').get('completed') is True else
+                'training' if full_metrics and full_gradient.get('nonzero_update') else
                 'loading' if full_ready else 'not_started',
         'lifecycle':full_lifecycle, 'loaded_ranks':len(full_ready),
         'nonzero_update_verified':full_gradient.get('nonzero_update') is True,
@@ -353,6 +355,8 @@ def collect():
         'checkpoints':[read(p) for p in sorted(full_dir.glob('checkpoint-*/checkpoint_complete.json'))],
         'checkpoint_exports':[{'step':int(folder.name.split('-')[-1]),
             'complete':bool(read(folder/'checkpoint_complete.json')),
+            'state':'complete' if read(folder/'checkpoint_complete.json') else
+                    'aborted' if full_lifecycle.get('status')=='failed' else 'writing',
             'written_weight_shards':len(list(folder.glob('model-*-of-*.safetensors')))}
             for folder in sorted(full_dir.glob('checkpoint-*')) if folder.is_dir()]}
     core['vllm_evaluations'] = []

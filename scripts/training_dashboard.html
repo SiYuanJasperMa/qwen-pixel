@@ -26,14 +26,14 @@ render = function(){
   baseRender();
   const c=data.experiments.core,f=c.full_sft27||{},v=(c.vllm_evaluations||[]).filter(r=>r.name.includes('core_sft_full_v3')),l=c.long_sft.latest||{};
   const running=f.phase==='training' && f.lifecycle?.status==='running';
-  const status=running?'训练中':f.phase==='training'?'已有更新，进程已退出':f.phase==='loading'?'加载中':'尚未启动';
+  const status=running?'训练中':f.phase==='failed'?'训练失败，已退出':f.phase==='complete'?'一轮训练完成':f.phase==='training'?'已有更新，进程已退出':f.phase==='loading'?'加载中':'尚未启动';
   $('cards').innerHTML=[['27B 全量 · 最高优先级',status,'8×A800 · '+(f.latest?.dataset_passes||0).toFixed(3)+' / 1 轮'],['27B LoRA · 已保留','1 epoch','step '+fmt(l.step)+' · 停止续训'],['LoRA 一轮 vLLM 生成',fmt(v[0]?.generated)+' / 200',v[0]?.parallel_gpus>1?fmt(v[0].parallel_gpus)+' GPU 分片 · '+fmt(v[0].parallel_loaded)+' 已加载':v[0]?.model_loaded?'模型已加载；质量评分另计':'环境准备 / 模型加载待完成'],['冻结对照训练集',fmt(data.frozen_training_rows),'下一版合格库存 '+fmt(data.next_frozen_training_rows)]].map(x=>`<article class="card"><div class="label">${x[0]}</div><div class="big">${x[1]}</div><div class="small">${x[2]}</div></article>`).join('');
   chart('loss',[{name:'27B 全量',points:f.curve||[]},{name:'27B LoRA 一轮',points:c.long_sft.curve||[]},{name:'9B LoRA 一轮',points:c.qwen9_long_sft.curve||[]}],'assistant tokens','loss');
   const quality=(c.checkpoint_quality||[]).filter(r=>r.final_comparison_ready);
   chart('quality',[{name:'27B 全量',points:quality.filter(r=>r.name.includes('full_sft27')).map(r=>[r.dataset_passes,100*r.overall_pass_rate])},{name:'27B LoRA',points:quality.filter(r=>r.name.includes('Qwen3.8')&&!r.name.includes('full_sft27')).map(r=>[r.dataset_passes,100*r.overall_pass_rate])},{name:'9B LoRA',points:quality.filter(r=>r.name.includes('Qwen3.5')).map(r=>[r.dataset_passes,100*r.overall_pass_rate])}],'训练轮次','通过率',100);
   $('training-priority').textContent='最高优先级：27B 全量微调，原生基座初始化，包含视觉编码器，同一份 20,120 条冻结数据。当前：'+status+'，'+fmt(f.loaded_ranks)+'/8 ranks 已加载。LoRA 一轮作为独立对照保留，旧续训和 RL 停止。';
   const exporting=(f.checkpoint_exports||[]).filter(r=>!r.complete);
-  if(exporting.length)$('training-priority').textContent+=' checkpoint 保存中：'+exporting.map(r=>'step '+fmt(r.step)+'，已写 '+fmt(r.written_weight_shards)+' 个权重分片，完整标记未出现').join('；')+'。';
+  if(exporting.length)$('training-priority').textContent+=' checkpoint '+(f.phase==='failed'?'保存中断':'保存中')+'：'+exporting.map(r=>'step '+fmt(r.step)+'，已写 '+fmt(r.written_weight_shards)+' 个权重分片，完整标记未出现').join('；')+'。';
   $('sft-note').textContent='全量 checkpoint：约 0.25 / 0.5 / 1 轮，统一用 vLLM 评测。LoRA 一轮 HF 与 vLLM 结果单独保留，生成与判分分别计数。';
   $('references').innerHTML=c.references.map(r=>`<tr><td>${esc(r.name)}</td><td>${r.summary.completed==null?'待核验':fmt(r.summary.completed)} / 200</td><td>${r.summary.judged==null?'待核验':fmt(r.summary.judged)}</td><td>${r.summary.method_failures==null?'待核验':fmt(r.summary.method_failures)+(r.summary.execution_budget_failures?'（另 '+fmt(r.summary.execution_budget_failures)+' 执行预算失败）':'')}</td><td>${r.summary.image_pass==null?'未测':fmt(r.summary.image_pass)}</td><td>${rate(r.summary.overall_pass_rate)}</td></tr>`).join('');
   $('archive').innerHTML += '<p>旧探索 LoRA：12,006 条、step 1,343、约 8M tokens；9 / 200（4.5%）。当前一轮 LoRA 对照是 20,120 条、step 10,060、15 / 200（7.5%），两组独立保留。</p>';

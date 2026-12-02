@@ -80,7 +80,8 @@ class FullSFTModel(torch.nn.Module):
         return self.lm_head(outputs.last_hidden_state,labels)
 
 
-def export(model,processor,config,output,step,occurrences,tokens,identity,optimizer,rank,world,final,index,cursor):
+def export(model,processor,config,output,step,occurrences,tokens,identity,optimizer,rank,world,final,index,cursor,io_group):
+    from checkpoint_io_sync import wait_for_checkpoint_io
     dest=output/f'checkpoint-{step}'; dest.mkdir(parents=True,exist_ok=True)
     with FSDP.state_dict_type(model,StateDictType.FULL_STATE_DICT,
                              FullStateDictConfig(offload_to_cpu=True,rank0_only=True)):
@@ -102,13 +103,14 @@ def export(model,processor,config,output,step,occurrences,tokens,identity,optimi
             for name,value in shard.items():
                 mapping[name]=filename;total+=value.numel()*value.element_size()
             hashes[filename]=sha(dest/filename)
+            print(json.dumps({'CHECKPOINT_SHARD_COMPLETE':filename,'step':step,'shards':len(shards)}),flush=True)
         write(dest/'model.safetensors.index.json',{'metadata':{'total_size':total},'weight_map':mapping})
         config.save_pretrained(dest);processor.save_pretrained(dest)
         write(dest/'training_identity.json',{**identity,'step':step,'dataset_passes':occurrences/identity['dataset_rows'],
             'optimized_sample_occurrences':occurrences,'supervised_tokens':tokens,'weight_files_sha256':hashes,
             'export_dtype':'bfloat16','full_model':True,'includes_vision':True})
         del shards,weights,current
-    dist.barrier()
+    wait_for_checkpoint_io(io_group)
     # Only the final checkpoint stores FP32 master + optimizer shards. Earlier
     # exports serve evaluation; no repeated 300 GB optimizer snapshots.
     if final:
@@ -120,7 +122,7 @@ def export(model,processor,config,output,step,occurrences,tokens,identity,optimi
             'cuda_rng':torch.cuda.get_rng_state(),'occurrences':occurrences,'supervised_tokens':tokens}
         torch.save(state,dest/f'training_rank{rank}.pt')
         del state
-    dist.barrier()
+    wait_for_checkpoint_io(io_group)
     if rank==0:
         write(dest/'checkpoint_complete.json',{'step':step,'dataset_passes':occurrences/identity['dataset_rows'],
             'full_model':True,'includes_vision':True,'resumable_training_state':final,'completed_at':time.time()})
@@ -135,6 +137,7 @@ def main():
     p.add_argument('--max-seq-len',type=int,default=8192);p.add_argument('--image-max-pixels',type=int,default=262144)
     p.add_argument('--ce-chunk-size',type=int,default=128);p.add_argument('--seed',type=int,default=42)
     p.add_argument('--max-updates',type=int,default=0)
+    p.add_argument('--checkpoint-io-timeout-seconds',type=int,default=7200)
     args=p.parse_args()
     rank=int(os.environ['RANK']);local=int(os.environ['LOCAL_RANK']);world=int(os.environ['WORLD_SIZE'])
     if world!=8 or args.planned_passes!=1:
@@ -143,6 +146,8 @@ def main():
         raise ValueError('Frozen supervision changed')
     torch.cuda.set_device(local);device=torch.device('cuda',local);torch.set_num_threads(1)
     dist.init_process_group('nccl',device_id=device)
+    from checkpoint_io_sync import create_checkpoint_io_group
+    io_group=create_checkpoint_io_group(args.checkpoint_io_timeout_seconds)
     random.seed(args.seed);np.random.seed(args.seed);torch.manual_seed(args.seed)
     args.output.mkdir(parents=True,exist_ok=True)
     if (args.output/'metrics.jsonl').exists():
@@ -195,6 +200,7 @@ def main():
         'lr':args.lr,'warmup_steps':args.warmup_steps,'assistant_only_loss':True,'ce_chunk_size':args.ce_chunk_size,
         'trainer_sha256':sha(__file__),'torch':str(torch.__version__),'transformers':transformers.__version__,'seed':args.seed,
         'image_max_pixels':args.image_max_pixels,'max_seq_len':args.max_seq_len,'ready_at':time.time()}
+    identity.update(checkpoint_io_backend='gloo',checkpoint_io_timeout_seconds=args.checkpoint_io_timeout_seconds)
     write(args.output/f'model_ready_rank{rank}.json',identity)
     print(json.dumps({'MODEL_READY':identity,'rank':rank}),flush=True)
     groups={'vision':[],'language':[]}
@@ -242,7 +248,7 @@ def main():
             print(json.dumps(record),flush=True)
         final=step==target_steps
         if step in nodes or (args.max_updates and step>=args.max_updates):
-            export(model,processor,config,args.output,step,occurrences,tokens,identity,optimizer,rank,world,final,index,cursor)
+            export(model,processor,config,args.output,step,occurrences,tokens,identity,optimizer,rank,world,final,index,cursor,io_group)
         if args.max_updates and step>=args.max_updates:break
     if rank==0:write(args.output/'summary.json',{'completed':step==target_steps,'step':step,
         'dataset_passes':occurrences/len(rows),'full_parameter':True,'includes_vision':True})
