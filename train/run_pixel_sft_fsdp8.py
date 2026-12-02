@@ -58,6 +58,28 @@ def named_optimizer(saved):
             'param_groups': groups}
 
 
+def load_cpu(model_path, checkpoint, image_max_pixels):
+    """Load weights on host memory before FSDP moves and shards each layer."""
+    from peft import PeftModel
+    from transformers import AutoModelForImageTextToText, AutoProcessor
+    from pixel.adapter_identity import validate_adapter_base
+    identity = validate_adapter_base(str(checkpoint), model_path)
+    print(json.dumps({'phase': 'loading_cpu', 'adapter_identity': identity}), flush=True)
+    processor_path = checkpoint if (checkpoint / 'processor_config.json').exists() else model_path
+    processor = AutoProcessor.from_pretrained(processor_path)
+    if hasattr(processor, 'image_processor') and hasattr(processor.image_processor, 'size'):
+        processor.image_processor.size = {'shortest_edge': image_max_pixels,
+                                          'longest_edge': image_max_pixels}
+    model = AutoModelForImageTextToText.from_pretrained(
+        model_path, dtype=torch.bfloat16, attn_implementation='sdpa',
+        device_map={'': 'cpu'})
+    model = PeftModel.from_pretrained(model, str(checkpoint), is_trainable=True)
+    if any(p.device.type != 'cpu' for p in model.parameters()):
+        raise ValueError('FSDP initialization must start with host-resident parameters')
+    print(json.dumps({'phase': 'cpu_weights_loaded'}), flush=True)
+    return model, processor
+
+
 def wrap(model, layer_types, device):
     trainable_leaf = functools.partial(lambda_auto_wrap_policy,
         lambda_fn=lambda module: not list(module.children()) and
@@ -66,6 +88,8 @@ def wrap(model, layer_types, device):
     policy = functools.partial(_or_policy, policies=[trainable_leaf, transformer])
     # Small frozen FP32 state (e.g. DeltaNet A_log/dt_bias) retains original dtype.
     ignored = [p for p in model.parameters() if not p.requires_grad and p.dtype != torch.bfloat16]
+    for parameter in ignored:
+        parameter.data = parameter.data.to(device)
     wrapped = FSDP(model, auto_wrap_policy=policy, ignored_states=ignored,
         device_id=device, sharding_strategy=ShardingStrategy.FULL_SHARD,
         use_orig_params=False, sync_module_states=True, limit_all_gathers=True)
@@ -108,6 +132,7 @@ def main():
     parser.add_argument('--image-max-pixels', type=int, default=262144)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--max-updates', type=int, default=0)
+    parser.add_argument('--checkpoint-passes', type=float, default=.25)
     parser.add_argument('--smoke', action='store_true')
     args = parser.parse_args()
     rank = int(os.environ['RANK']); local = int(os.environ['LOCAL_RANK'])
@@ -146,10 +171,8 @@ def main():
         saved = torch.load(checkpoint / 'training_state.pt', map_location='cpu', weights_only=False)
         if sha(checkpoint / 'adapter_model.safetensors') != saved['weights_sha256']:
             raise ValueError('Checkpoint adapter does not match its training state')
-        from types import SimpleNamespace
-        from run_pixel_sft import load, read_rows
-        peft_model, processor = load(SimpleNamespace(model=args.model, adapter=str(checkpoint),
-            mode='train', image_max_pixels=args.image_max_pixels))
+        from run_pixel_sft import read_rows
+        peft_model, processor = load_cpu(args.model, checkpoint, args.image_max_pixels)
         raw_model = peft_model; raw_model.config.use_cache = False
         raw_model.enable_input_require_grads(); raw_model.train()
         names = [name for name, p in raw_model.named_parameters() if p.requires_grad]
@@ -196,9 +219,11 @@ def main():
         'optimizer_state_restored': True, 'cuda_rng_topology_changed': True,
         'frozen_non_bf16_parameters_ignored': True,
         'lora_storage_dtype': 'float32', 'backbone_dtype': 'bfloat16',
+        'initial_load_device': 'cpu' if not args.smoke else 'cuda',
         'trainer_sha256': sha(__file__), 'torch': str(torch.__version__)}
     write(output / ('model_ready_rank' + str(rank) + '.json'), identity)
     print(json.dumps({'MODEL_READY': identity, 'rank': rank}), flush=True)
+    next_save = (int(occurrences / (len(rows) * args.checkpoint_passes)) + 1) * len(rows) * args.checkpoint_passes if rows else target
     started = time.time(); updates = 0; optimizer.zero_grad(set_to_none=True)
     while occurrences < target:
         losses = []; ids = []; local_tokens = 0
@@ -259,7 +284,8 @@ def main():
             with (output / 'metrics.jsonl').open('a') as stream:
                 stream.write(json.dumps(record) + '\n')
             print(json.dumps(record), flush=True)
-        if occurrences == target or (args.max_updates and updates >= args.max_updates):
+        finished = occurrences == target or (args.max_updates and updates >= args.max_updates)
+        if finished or occurrences >= next_save:
             if args.smoke:
                 if rank == 0:
                     write(output / 'summary.json', {'scope': 'engineering_smoke',
@@ -286,7 +312,9 @@ def main():
                     write(output / 'summary.json', {'scope': 'real_sft', 'completed': occurrences == target,
                         'world_size': world, 'optimizer_updates': updates, 'dataset_passes': record['dataset_passes'],
                         'checkpoint': str(checkpoint), 'nonzero_update': True})
-            break
+                next_save += len(rows) * args.checkpoint_passes
+            if finished:
+                break
     dist.barrier(); dist.destroy_process_group()
 
 
