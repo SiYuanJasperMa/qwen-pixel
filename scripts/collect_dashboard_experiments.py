@@ -249,6 +249,18 @@ def collect():
             source=read(base/'runs/editval200_v1'/name/'checkpoint_source.json')
             quality.append({'name':name,**score,**{k:source.get(k)for k in ['step','dataset_passes','training_rows','training_data_sha256']}})
         core['checkpoint_quality']=sorted(quality,key=lambda row:row.get('step') or 0)
+    # A completed independently verified evaluation takes precedence over an
+    # older reconciler process that has not loaded updated failure recognition.
+    for folder in (base/'runs/editval200_v1').glob('SFT-*'):
+        final = read(folder/'verified_final_evaluation.json')
+        identity = read(folder/'eval_run.json')
+        if (final.get('final_comparison_ready') is True and final.get('completed') == 200
+                and final.get('tasks_sha256') == identity.get('tasks_sha256')):
+            source = read(folder/'checkpoint_source.json')
+            core['checkpoint_quality'] = [row for row in core['checkpoint_quality'] if row.get('name') != folder.name]
+            core['checkpoint_quality'].append({**final,**{k:source.get(k) for k in
+                ['step','dataset_passes','training_rows','training_data_sha256']}})
+    core['checkpoint_quality'].sort(key=lambda row:row.get('step') or 0)
     training_run=next((name for name in ['core_sft_full_v3','core_sft_full_v2','core_sft_full_v1']
                       if (base/'runs'/name/'launch.json').exists()),'core_sft_full_v1')
     new_metrics=lines(base/'runs'/training_run/'train/metrics.jsonl')
