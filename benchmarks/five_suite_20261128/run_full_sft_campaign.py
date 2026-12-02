@@ -56,11 +56,24 @@ def main():
         write(state.with_name(name+'_exit.json'),{'exit_code':code,'ended_at':time.time(),'command':command})
         if code:raise RuntimeError(name+' failed with exit code '+str(code)+'; no automatic retry')
     try:
-        phase('lora_epoch1_vllm_generation',manifest['eval_command'])
-        output=Path(manifest['eval_output']);generation=read(output/'generation_summary.json')
+        output=Path(manifest['eval_output'])
+        saved_generation=read(output/'generation_exit.json')
+        saved_summary=read(output/'generation_summary.json')
+        if manifest.get('reuse_completed_generation'):
+            if (saved_generation.get('exit_code')!=0 or not saved_summary.get('complete')
+                    or saved_summary.get('recorded')!=200):
+                raise ValueError('Recovery requires a proven complete generation; never repeat model calls')
+            saved_identity=read(output/'eval_run.json')
+            current_tasks=base/'inputs/editval200_v1/tasks.jsonl'
+            if saved_identity.get('tasks_sha256')!=hashlib.sha256(current_tasks.read_bytes()).hexdigest():
+                raise ValueError('Completed generation task identity changed')
+            write(state,{**identity,'stage':'reusing_completed_generation','outputs_repeated':0,'updated':time.time()})
+        else:
+            phase('lora_epoch1_vllm_generation',manifest['eval_command'])
+        generation=read(output/'generation_summary.json')
         if not generation.get('complete') or generation.get('recorded')!=200:
             raise RuntimeError('vLLM generation denominator incomplete')
-        from reconcile_paper_scores import classify
+        from reconcile_editval_scores import classify
         tasks=[json.loads(line) for line in (base/'inputs/editval200_v1/tasks.jsonl').read_text().splitlines()]
         deadline=time.time()+86400
         while True:

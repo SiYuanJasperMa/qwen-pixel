@@ -29,6 +29,8 @@ render = function(){
   const status=running?'训练中':f.phase==='training'?'已有更新，进程已退出':f.phase==='loading'?'加载中':'尚未启动';
   $('cards').innerHTML=[['27B 全量 · 最高优先级',status,'8×A800 · '+(f.latest?.dataset_passes||0).toFixed(3)+' / 1 轮'],['27B LoRA · 已保留','1 epoch','step '+fmt(l.step)+' · 停止续训'],['LoRA 一轮 vLLM 生成',fmt(v[0]?.generated)+' / 200',v[0]?.model_loaded?'模型已加载；质量评分另计':'环境准备 / 模型加载待完成'],['冻结对照训练集',fmt(data.frozen_training_rows),'下一版合格库存 '+fmt(data.next_frozen_training_rows)]].map(x=>`<article class="card"><div class="label">${x[0]}</div><div class="big">${x[1]}</div><div class="small">${x[2]}</div></article>`).join('');
   chart('loss',[{name:'27B 全量',points:f.curve||[]},{name:'27B LoRA 一轮',points:c.long_sft.curve||[]},{name:'9B LoRA 一轮',points:c.qwen9_long_sft.curve||[]}],'assistant tokens','loss');
+  const quality=(c.checkpoint_quality||[]).filter(r=>r.final_comparison_ready);
+  chart('quality',[{name:'27B 全量',points:quality.filter(r=>r.name.includes('full_sft27')).map(r=>[r.dataset_passes,100*r.overall_pass_rate])},{name:'27B LoRA',points:quality.filter(r=>r.name.includes('Qwen3.8')&&!r.name.includes('full_sft27')).map(r=>[r.dataset_passes,100*r.overall_pass_rate])},{name:'9B LoRA',points:quality.filter(r=>r.name.includes('Qwen3.5')).map(r=>[r.dataset_passes,100*r.overall_pass_rate])}],'训练轮次','通过率',100);
   $('training-priority').textContent='最高优先级：27B 全量微调，原生基座初始化，包含视觉编码器，同一份 20,120 条冻结数据。当前：'+status+'，'+fmt(f.loaded_ranks)+'/8 ranks 已加载。LoRA 一轮作为独立对照保留，旧续训和 RL 停止。';
   $('sft-note').textContent='全量 checkpoint：约 0.25 / 0.5 / 1 轮，统一用 vLLM 评测。LoRA 一轮 HF 与 vLLM 结果单独保留，生成与判分分别计数。';
   $('rl-updates').textContent='已暂停 · 当前优先全量 SFT';
