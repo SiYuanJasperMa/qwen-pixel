@@ -84,7 +84,11 @@ def wrap(model, layer_types, device):
     trainable_leaf = functools.partial(lambda_auto_wrap_policy,
         lambda_fn=lambda module: not list(module.children()) and
         any(p.requires_grad for p in module.parameters(recurse=False)))
-    transformer = functools.partial(transformer_auto_wrap_policy, transformer_layer_cls=layer_types)
+    # Qwen reads visual.dtype before calling visual.forward. Give the visual
+    # model its own flat parameter so this dtype lookup survives root sharding.
+    boundary_types = layer_types | {type(module) for module in model.modules()
+                                   if type(module).__name__ == 'Qwen3_5VisionModel'}
+    transformer = functools.partial(transformer_auto_wrap_policy, transformer_layer_cls=boundary_types)
     policy = functools.partial(_or_policy, policies=[trainable_leaf, transformer])
     # Small frozen FP32 state (e.g. DeltaNet A_log/dt_bias) retains original dtype.
     ignored = [p for p in model.parameters() if not p.requires_grad and p.dtype != torch.bfloat16]
