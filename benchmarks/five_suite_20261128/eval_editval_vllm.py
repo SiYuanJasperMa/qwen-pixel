@@ -197,6 +197,7 @@ def main():
             for source in images:
                 source.close()
     snapshot()
+    engine.llm_engine.engine_core.shutdown(timeout=30)
     write(args.out/'generation_exit.json', {'exit_code':0,'scheduled':len(tasks),'finished_at':time.time()})
 
 
