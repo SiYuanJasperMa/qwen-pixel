@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib
+import importlib.util
 import json
 import os
 import sys
@@ -27,6 +27,16 @@ from publish_magicbrush_teacher_progress import token
 from huggingface_hub import HfApi
 
 
+def load_renderer(path=None):
+    # importlib.reload resolves again through sys.path. The project fallback
+    # scripts can otherwise replace a pinned release after the first build.
+    path = Path(path) if path is not None else Path(__file__).with_name('build_training_dashboard.py')
+    spec = importlib.util.spec_from_file_location('qwen_current_dashboard_renderer', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--once', action='store_true')
@@ -44,7 +54,8 @@ def main():
     api = HfApi(endpoint='https://hf-mirror.com', token=credential)
     while True:
         try:
-            folder, assets = importlib.reload(renderer).build()
+            active_renderer = load_renderer()
+            folder, assets = active_renderer.build()
             current = verify_training_snapshot(BASE, folder)
             commit = api.upload_folder(repo_id='HuggingFriends/qwen-pixel-live', repo_type='space',
                                        folder_path=str(folder),
@@ -55,6 +66,9 @@ def main():
                        'commit_url': str(commit.commit_url), 'commit_oid': str(commit.oid),
                        'interval_seconds': args.interval, 'training_snapshot': current,
                        'publisher_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                       'renderer_sha256': hashlib.sha256(Path(active_renderer.__file__).read_bytes()).hexdigest(),
+                       'collector_sha256': hashlib.sha256(Path(active_renderer.experiments.__file__).read_bytes()).hexdigest(),
+                       'template_sha256': hashlib.sha256(Path(active_renderer.__file__).with_name('training_dashboard.html').read_bytes()).hexdigest(),
                        'snapshot_guard_sha256': hashlib.sha256(Path(snapshot_guard.__file__).read_bytes()).hexdigest()}
             (BASE / 'dashboard_publication.json').write_text(json.dumps(receipt, indent=2) + '\n')
             print(json.dumps(receipt), flush=True)
