@@ -76,3 +76,11 @@ def test_strict_quality_threshold_overrides_raw_pass(tmp_path):
     assert counts['judged'] == 1
     assert counts['image_pass'] == 0
     assert counts['final_comparison_ready'] is False
+
+
+def test_full_sft_sources_lists_parent_before_continuation(tmp_path):
+    pointer = {'run_name': 'child', 'resumed_from_run': 'parent'}
+    assert dashboard.full_sft_sources(tmp_path, pointer) == [
+        ('parent', tmp_path / 'runs/parent/train'), ('child', tmp_path / 'runs/child/train')]
+    assert dashboard.full_sft_sources(tmp_path, {'run_name': 'solo'}) == [('solo', tmp_path / 'runs/solo/train')]
+    assert dashboard.full_sft_sources(tmp_path, {}) == [('full_sft27_native_fsdp8_v1', tmp_path / 'runs/full_sft27_native_fsdp8_v1/train')]

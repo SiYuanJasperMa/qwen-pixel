@@ -121,6 +121,14 @@ def training(folder, label, cohort, dataset_rows, budget, seed):
             'status': '训练与评测产物已保存' if ev else '训练曲线已保存；完整评测未闭合'}
 
 
+def full_sft_sources(base, pointer):
+    """Ordered (run_name, train_dir) pairs: a continuation's parent first, then the current run."""
+    current = pointer.get('run_name', 'full_sft27_native_fsdp8_v1')
+    parent = pointer.get('resumed_from_run')
+    sources = [(parent, base / 'runs' / parent / 'train')] if parent else []
+    return sources + [(current, base / 'runs' / current / 'train')]
+
+
 def collect():
     sft = [training(name, label, '8m', rows, 8000000, seed) for name, label, rows, seed in [
         ('star_comparison_rft_v1', '纯 RFT · seed 42', 8601, 42),
@@ -381,29 +389,37 @@ def collect():
     full_pointer = read(base / 'runs/current_full_sft27_training.json')
     full_name = full_pointer.get('run_name', 'full_sft27_native_fsdp8_v1')
     full_dir = base / 'runs' / full_name / 'train'
-    full_metrics = lines(full_dir / 'metrics.jsonl')
+    sources = full_sft_sources(base, full_pointer)
+    parent_name = full_pointer.get('resumed_from_run')
+    own_metrics = lines(full_dir / 'metrics.jsonl')
+    full_metrics = [row for _, folder in sources for row in lines(folder / 'metrics.jsonl')]
     full_ready = [read(p) for p in full_dir.glob('model_ready_rank*.json')]
     full_gradient = read(full_dir / 'gradient_check.json')
     full_lifecycle = public_lifecycle(read(base / 'runs' / (full_name + '.json')))
+    full_checkpoints = sorted((p for _, folder in sources for p in folder.glob('checkpoint-*') if p.is_dir()),
+                              key=lambda p:int(p.name.split('-')[-1]))
     core['full_sft27'] = {'run_name':full_name, 'priority':'highest', 'gpu_count':8,
         'planned_epochs':policy.get('full_sft_planned_epochs',1), 'training_rows':20120,
+        'resumed_from_run':parent_name, 'resume_step':full_pointer.get('resume_step'),
+        'continuation_updates':len(own_metrics),
         'phase':'failed' if full_lifecycle.get('status')=='failed' else
                 'complete' if read(full_dir/'summary.json').get('completed') is True else
-                'training' if full_metrics and full_gradient.get('nonzero_update') else
-                'loading' if full_ready else 'not_started',
+                'training' if own_metrics and full_gradient.get('nonzero_update') else
+                'loading' if full_ready or full_lifecycle.get('status')=='running' else 'not_started',
         'lifecycle':full_lifecycle, 'loaded_ranks':len(full_ready),
         'nonzero_update_verified':full_gradient.get('nonzero_update') is True,
         'vision_update_verified':full_gradient.get('includes_vision') is True,
+        'resume_verified':read(full_dir/'resume_verified.json'),
         'latest':{k:full_metrics[-1].get(k) for k in ['step','loss','supervised_tokens','dataset_passes','global_batch']} if full_metrics else {},
         'curve':[[full_metrics[i]['supervised_tokens'],sum(r['loss'] for r in full_metrics[max(0,i-29):i+1])/len(full_metrics[max(0,i-29):i+1])]
                  for i in sorted(set([*range(0,len(full_metrics),10),len(full_metrics)-1])) if i>=0],
-        'checkpoints':[read(p) for p in sorted(full_dir.glob('checkpoint-*/checkpoint_complete.json'))],
+        'checkpoints':[read(p/'checkpoint_complete.json') for p in full_checkpoints],
         'checkpoint_exports':[{'step':int(folder.name.split('-')[-1]),
             'complete':bool(read(folder/'checkpoint_complete.json')),
             'state':'complete' if read(folder/'checkpoint_complete.json') else
                     'aborted' if full_lifecycle.get('status')=='failed' else 'writing',
             'written_weight_shards':len(list(folder.glob('model-*-of-*.safetensors')))}
-            for folder in sorted(full_dir.glob('checkpoint-*')) if folder.is_dir()]}
+            for folder in full_checkpoints]}
     core['vllm_evaluations'] = []
     validation_file = base/'inputs/editval200_v1/tasks.jsonl'
     validation_sha = hashlib.sha256(validation_file.read_bytes()).hexdigest() if validation_file.exists() else None
@@ -422,7 +438,9 @@ def collect():
             'parallel_gpus':generation.get('parallel_gpus',1),
             'parallel_loaded':sum(bool(read(p)) for p in folder.glob('parallel_shards/gpu*/generated/model_ready.json'))})
         case_ids = identity.get('case_ids', [])
-        if (full_name in folder.name and len(case_ids)==len(set(case_ids))==200
+        if (any(name in folder.name and source.get('checkpoint')==str(folder_dir/f"checkpoint-{source.get('step')}")
+                for name, folder_dir in sources)
+                and len(case_ids)==len(set(case_ids))==200
                 and identity.get('tasks_sha256')==validation_sha
                 and source.get('training_data_sha256')==policy.get('comparison_data_sha256')
                 and source.get('method')=='full_parameter_sft'
@@ -452,7 +470,7 @@ def collect():
     if final.get('final_comparison_ready') and final.get('completed')==200:
         core['references'].append({'name':'27B LoRA · 1 epoch（当前对照，vLLM）','summary':final,'ready':True})
     full_quality = [row for row in core['checkpoint_quality']
-                    if full_name in row.get('name','')
+                    if any(name in row.get('name','') for name, _ in sources)
                     and row.get('training_data_sha256') == policy.get('comparison_data_sha256')]
     if full_quality:
         latest_full = max(full_quality, key=lambda row:row.get('step') or 0)
