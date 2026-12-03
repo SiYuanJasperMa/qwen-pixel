@@ -21,6 +21,8 @@
   "image_max_pixels": 262144,
   "lr": 0.000001,
   "beta": 0.01,
+  "judge_workers": 1,
+  "judge_api_concurrency": 1,
   "ppo_clip": 0.2,
   "grad_clip": 1.0,
   "reward": {"format": 0.05, "execution": 0.05, "continuous_effect": 0.55, "strict_success": 0.35, "no_op_penalty": 0.10},

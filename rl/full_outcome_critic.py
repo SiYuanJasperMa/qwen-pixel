@@ -17,7 +17,7 @@ from full_grpo_runtime import configure
 def main():
     p=argparse.ArgumentParser()
     for name in ['project','directory','runtime','auth-file']:p.add_argument('--'+name,type=Path,required=True)
-    p.add_argument('--workers',type=int,default=8);a=p.parse_args()
+    p.add_argument('--workers',type=int,default=1);a=p.parse_args()
     for key,value in vars(a).items():
         if isinstance(value,Path):setattr(a,key,value.resolve())
     if a.auth_file.stat().st_mode & 0o077:raise ValueError('Auth file must remain owner-only')
@@ -37,7 +37,10 @@ def main():
         if path.exists():
             value=json.loads(path.read_text());return value['raw_reply'],value['metadata']
         if failure.exists():raise RuntimeError('Previous raw judge outcome unknown; no repeated call')
-        try:raw,metadata=original_call(model,source,instruction,reference,**kwargs)
+        try:
+            from pixel.execution_capacity import execution_slot
+            with execution_slot(a.project/'benchmarks/five_suite_20261128/runs/judge_api_gate_v1',1):
+                raw,metadata=original_call(model,source,instruction,reference,**kwargs)
         except Exception as exc:
             write(failure,{'status':'pending','error':type(exc).__name__+': '+str(exc)[:400],'time':time.time()})
             raise
