@@ -109,6 +109,15 @@ def test_program_interface_validation_does_not_execute_code():
     assert protocol.validate_edit_program({'executable_code':code})==code
 
 
+def test_disk_or_unknown_runtime_errors_are_not_program_zero_rewards():
+    for error in ['OSError: Disk quota exceeded','No space left on device',"No module named 'cv2'",'']:
+        execution={'status':'failed','error':error}
+        assert not protocol.confirmed_program_failure(execution)
+        assert protocol.outcome_reward(execution,format_pass=True,
+            confirmed_failure=protocol.confirmed_program_failure(execution))['reward'] is None
+    assert protocol.confirmed_program_failure({'status':'failed','error':'TypeError: wrong image type'})
+
+
 def test_diagnostic_is_balanced_unique_source_and_deterministic():
     tasks=[{'id':str(i),'dataset':'a' if i%2 else 'b','source_rgb_sha256':str(i)} for i in range(40)]
     a=prepare.balanced_diagnostic(tasks);b=prepare.balanced_diagnostic(list(reversed(tasks)))

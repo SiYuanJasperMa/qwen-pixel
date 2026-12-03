@@ -14,7 +14,7 @@ sys.path.insert(0, str(CODE))
 sys.path.insert(0, str(CODE/'scripts'))
 sys.path.insert(0, str(CODE/'rl'))
 sys.path.insert(0, str(CODE/'benchmarks/five_suite_20261128'))
-from full_grpo_protocol import VERSION, SAMPLING, REWARD_WEIGHTS, outcome_reward, group_statistics, validate_rollout_identity, validate_edit_program
+from full_grpo_protocol import VERSION, SAMPLING, REWARD_WEIGHTS, outcome_reward, group_statistics, validate_rollout_identity, validate_edit_program, confirmed_program_failure
 
 
 def digest(path):
@@ -44,7 +44,10 @@ def main():
     p.add_argument('--critic-dir', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--gpu', required=True)
+    p.add_argument('--runtime', type=Path, required=True)
     a=p.parse_args()
+    for key,value in vars(a).items():
+        if isinstance(value,Path):setattr(a,key,value.resolve())
     if a.out.exists(): raise ValueError('Fresh diagnostic output required; never replay unknown calls')
     policy=json.loads((a.project/'TRAINING_POLICY.json').read_text())
     if not (policy.get('rl_requested') is True and policy.get('full_sft_planned_epochs') == 2):
@@ -80,9 +83,8 @@ def main():
         raise ValueError('Diagnostic input includes unauthorized supervision')
     os.environ['CUDA_VISIBLE_DEVICES']=a.gpu
     os.environ['QWEN_PIXEL_PROJECT']=str(a.project)
-    os.environ['QWEN_PIXEL_RUNTIME_ROOT']=str(a.project/'benchmarks/five_suite_20261128')
-    from runtime_bootstrap import configure
-    configure()
+    from full_grpo_runtime import configure
+    configure(a.runtime,short_ipc=True)
     from PIL import Image
     import torch
     from transformers import AutoProcessor
@@ -154,7 +156,7 @@ def main():
                 if format_pass:
                     try:
                         execution=run_code(code,Path(task['image']),sample/'edited.png')
-                        failure=execution.get('status') in ('failed','rejected')
+                        failure=confirmed_program_failure(execution)
                     except Exception as exc:
                         execution={'status':'unknown','output':None,'error':type(exc).__name__+': '+str(exc)[:500]}
             if execution.get('status')=='passed' and execution.get('output'):

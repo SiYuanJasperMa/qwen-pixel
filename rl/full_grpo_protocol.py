@@ -29,6 +29,19 @@ def validate_edit_program(parsed):
     return code
 
 
+def confirmed_program_failure(execution):
+    """Require a program error; disk/runtime failures remain pending evidence."""
+    if execution.get('status') not in ('failed','rejected'):return False
+    error=str(execution.get('error',''))
+    infrastructure=('No space left','Disk quota','Permission denied','MemoryError',
+                    'cannot allocate memory','error while loading shared libraries',
+                    "No module named 'cv2'","No module named 'numpy'","No module named 'PIL'")
+    if not error or any(marker in error for marker in infrastructure):return False
+    return error=='no output.png' or any(marker in error for marker in (
+        'NameError:','TypeError:','ValueError:','AttributeError:','SyntaxError:',
+        'ZeroDivisionError:','IndexError:','KeyError:','ImportError:'))
+
+
 def outcome_reward(execution, judge=None, *, format_pass=None,
                    confirmed_failure=False, no_op=False):
     if type(format_pass) not in (bool, type(None)):
