@@ -1,6 +1,7 @@
 """Evaluate each completed full-model checkpoint once in the vLLM environment."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -18,6 +19,16 @@ def read(path):
 def write(path,value):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(value,indent=2)+'\n');tmp.replace(path)
+
+
+def gpu_memory_budget(total_mib, free_mib):
+    """Use the frozen evaluator's 92% device budget plus 2 GiB headroom."""
+    if total_mib <= 0 or not 0 <= free_mib <= total_mib:
+        raise ValueError('Invalid GPU memory snapshot')
+    required = math.ceil(total_mib * .92) + 2048
+    return {'total_mib': total_mib, 'free_mib': free_mib,
+            'vllm_memory_fraction': .92, 'headroom_mib': 2048,
+            'required_free_mib': required, 'ready': free_mib >= required}
 
 
 def main():
@@ -48,12 +59,16 @@ def main():
                 command.append('--decode-graphs')
             free_deadline=time.time()+21600
             while True:
-                used=int(subprocess.check_output(['nvidia-smi','--id='+str(m['eval_gpu']),
-                    '--query-gpu=memory.used','--format=csv,noheader,nounits'],text=True).strip())
-                if used<1024:break
-                write(state,{'stage':'waiting_eval_gpu','gpu':m['eval_gpu'],'memory_used_mib':used,'updated':time.time()})
-                if time.time()>free_deadline:raise TimeoutError('Checkpoint evaluation GPU remains occupied')
+                values=subprocess.check_output(['nvidia-smi','--id='+str(m['eval_gpu']),
+                    '--query-gpu=memory.total,memory.free','--format=csv,noheader,nounits'],text=True).strip().split(',')
+                if len(values)!=2:raise ValueError('Unparseable GPU memory snapshot')
+                budget=gpu_memory_budget(*(int(v.strip()) for v in values))
+                if budget['ready']:break
+                write(state,{'stage':'waiting_eval_gpu','gpu':m['eval_gpu'],
+                    'gpu_memory_budget':budget,'completed':completed,'updated':time.time()})
+                if time.time()>free_deadline:raise TimeoutError('Insufficient free memory for the frozen vLLM budget')
                 time.sleep(30)
+            write(output/'gpu_memory_readiness.json',{'gpu':m['eval_gpu'],**budget,'checked_at':time.time()})
             write(state,{'stage':'evaluating_checkpoint','step':step,'command':command,'completed':completed,'updated':time.time()})
             with (output/'generation.log').open('ab') as log:
                 child=subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
