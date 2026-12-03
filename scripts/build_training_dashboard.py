@@ -2,6 +2,7 @@
 import collections
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,10 @@ ROOT = Path(os.environ.get('QWEN_PIXEL_PROJECT', Path(__file__).resolve().parent
 BASE = ROOT / 'benchmarks/five_suite_20261128'
 OUT = BASE / 'web_training_dashboard_v1'
 sys.path.insert(0, str(ROOT / 'scripts'))
-import collect_dashboard_experiments as experiments
+_collector_spec = importlib.util.spec_from_file_location('collect_dashboard_experiments',
+    Path(__file__).with_name('collect_dashboard_experiments.py'))
+experiments = importlib.util.module_from_spec(_collector_spec)
+_collector_spec.loader.exec_module(experiments)
 import collect_formal_progress as formal
 
 

@@ -5,10 +5,19 @@ import html
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get('QWEN_PIXEL_PROJECT', Path(__file__).resolve().parents[1]))
+
+
+def full_sft_stop_verification(folder, run_name, pointer, policy, lifecycle, latest):
+    spec = importlib.util.spec_from_file_location('full_sft_stop_status',
+        Path(__file__).with_name('full_sft_stop_status.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.verified_stop(folder, run_name, pointer, policy, lifecycle, latest)
 
 
 def read(path):
@@ -396,17 +405,22 @@ def collect():
     full_ready = [read(p) for p in full_dir.glob('model_ready_rank*.json')]
     full_gradient = read(full_dir / 'gradient_check.json')
     full_lifecycle = public_lifecycle(read(base / 'runs' / (full_name + '.json')))
+    user_stop = full_sft_stop_verification(full_dir, full_name, full_pointer, policy,
+        full_lifecycle, own_metrics[-1] if own_metrics else {})
     full_checkpoints = sorted((p for _, folder in sources for p in folder.glob('checkpoint-*') if p.is_dir()),
                               key=lambda p:int(p.name.split('-')[-1]))
     core['full_sft27'] = {'run_name':full_name, 'priority':'highest', 'gpu_count':8,
         'planned_epochs':policy.get('full_sft_planned_epochs',1), 'training_rows':20120,
         'resumed_from_run':parent_name, 'resume_step':full_pointer.get('resume_step'),
         'continuation_updates':len(own_metrics),
-        'phase':'failed' if full_lifecycle.get('status')=='failed' else
+        'phase':'stopped_after_requested_epochs' if user_stop['verified'] else
+                'failed' if full_lifecycle.get('status')=='failed' else
                 'complete' if read(full_dir/'summary.json').get('completed') is True else
                 'training' if own_metrics and full_gradient.get('nonzero_update') else
                 'loading' if full_ready or full_lifecycle.get('status')=='running' else 'not_started',
         'lifecycle':full_lifecycle, 'loaded_ranks':len(full_ready),
+        'user_stop_verification':user_stop,
+        'original_lr_schedule_epochs':full_pointer.get('original_lr_schedule_epochs'),
         'nonzero_update_verified':full_gradient.get('nonzero_update') is True,
         'vision_update_verified':full_gradient.get('includes_vision') is True,
         'resume_verified':{k:v for k,v in read(full_dir/'resume_verified.json').items() if k!='resumed_from'},
