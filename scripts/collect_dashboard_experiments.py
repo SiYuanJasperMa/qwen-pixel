@@ -416,7 +416,7 @@ def collect():
         'planned_epochs':policy.get('full_sft_planned_epochs',1), 'training_rows':20120,
         'resumed_from_run':parent_name, 'resume_step':full_pointer.get('resume_step'),
         'continuation_updates':len(own_metrics),
-        'phase':'stopped_after_requested_epochs' if user_stop['verified'] else
+        'phase':('stopped_immediately_by_user' if user_stop.get('reason')=='immediate_user_stop_selected_sft1' else 'stopped_after_requested_epochs') if user_stop['verified'] else
                 'failed' if full_lifecycle.get('status')=='failed' else
                 'complete' if read(full_dir/'summary.json').get('completed') is True else
                 'training' if own_metrics and full_gradient.get('nonzero_update') else

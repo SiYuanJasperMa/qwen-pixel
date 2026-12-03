@@ -176,13 +176,18 @@ def main():
     p.add_argument('--group-size',type=int,default=8);p.add_argument('--temperature',type=float,default=.8)
     p.add_argument('--max-new-tokens',type=int,default=6144);p.add_argument('--clip',type=float,default=.2)
     p.add_argument('--rollout-workers',type=int,default=1)
+    p.add_argument('--wait-diagnostic',action='store_true')
     a=p.parse_args()
     for key,value in vars(a).items():
         if isinstance(value,Path):setattr(a,key,value.resolve())
     if (a.group_size,a.temperature,a.max_new_tokens,a.clip)!=(8,.8,6144,.2):
         raise ValueError('RL group/sampling/clip differs from the frozen recipe')
     if a.rollout_workers not in (1,2,4):raise ValueError('Supported rollout TP widths are 1/2/4')
-    gate=activation_gate(a);code_commit=verify_release();configure(a.runtime)
+    code_commit=verify_release();configure(a.runtime)
+    if a.wait_diagnostic:
+        from full_grpo_activation import wait_for_diagnostic
+        wait_for_diagnostic(a.project,a.diagnostic)
+    gate=activation_gate(a)
     if a.out.exists():raise ValueError('Existing RL output requires explicit diagnosis, never blind restart')
     rank=int(os.environ['RANK']);local=int(os.environ['LOCAL_RANK']);world=int(os.environ['WORLD_SIZE'])
     if world!=8 or a.updates!=100:raise ValueError('Current full-RL recipe requires eight ranks and 100 effective updates')
@@ -231,6 +236,10 @@ def main():
     if not groups['vision'] or not groups['language']:raise ValueError('Missing vision or language policy shards')
     client=QueueClient(a.queue,a.run_id,timeout=3600) if rank==0 else None
     if rank==0:
+        deadline=time.monotonic()+1800
+        while not (a.queue/'model_ready.json').exists():
+            if time.monotonic()>deadline:raise TimeoutError('Rollout model readiness did not arrive')
+            time.sleep(5)
         ready=read(a.queue/'model_ready.json')
         if (ready.get('run_id')!=a.run_id or ready.get('model')!=str(a.model)
                 or ready.get('tensor_parallel_size')!=a.rollout_workers):raise ValueError('Rollout worker identity mismatch')

@@ -14,7 +14,7 @@ def write(path,value):
 def test_no_run_is_not_fabricated_as_started(tmp_path):
     value=dashboard.collect(tmp_path)
     assert value['started'] is False and value['observed_optimizer_updates']==0
-    assert value['phase']=='waiting_sft2_evaluation'
+    assert value['phase']=='waiting_reward_diagnostic'
 
 
 def test_attempted_optimizer_step_without_canary_is_distinct(tmp_path):
@@ -38,3 +38,11 @@ def test_full_canary_and_eight_real_ready_identities_are_required(tmp_path):
     assert value['started'] is True and value['phase']=='training'
     write(folder/'model_ready_rank0.json',{})
     assert dashboard.collect(tmp_path)['started'] is False
+
+
+def test_running_diagnostic_is_not_reported_as_optimizer_update(tmp_path):
+    runs=tmp_path/'runs';runs.mkdir()
+    (runs/'full_rl27_diagnostic_sft1_v1.json').write_text(json.dumps({'status':'running'}))
+    value=dashboard.collect(tmp_path)
+    assert value['phase']=='reward_diagnostic'
+    assert value['started'] is False and value['observed_optimizer_updates']==0

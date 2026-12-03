@@ -41,6 +41,7 @@ def main():
     p.add_argument('--max-new-tokens',type=int,default=6144)
     p.add_argument('--gpu-memory-utilization',type=float,default=.80)
     p.add_argument('--tensor-parallel',type=int,default=1)
+    p.add_argument('--wait-diagnostic',action='store_true')
     a=p.parse_args()
     for key,value in vars(a).items():
         if isinstance(value,Path):setattr(a,key,value.resolve())
@@ -50,6 +51,10 @@ def main():
     if a.tensor_parallel not in (1,2,4) or len(a.gpu.split(','))!=a.tensor_parallel:
         raise ValueError('Declared GPU list and rollout TP width disagree')
     from run_full_grpo_fsdp8 import activation_gate,verify_release
+    if a.wait_diagnostic:
+        from full_grpo_activation import wait_for_diagnostic
+        configure(a.runtime)
+        wait_for_diagnostic(a.project,a.diagnostic)
     gate=activation_gate(a);code_commit=verify_release()
     training_tasks={t['id']:t for t in map(json.loads,a.tasks.read_text().splitlines())}
     identity=json.loads((a.model/'training_identity.json').read_text())

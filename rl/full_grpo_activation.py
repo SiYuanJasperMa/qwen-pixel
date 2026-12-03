@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import time
 
 
 def read(path):
@@ -10,6 +11,33 @@ def read(path):
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def wait_for_diagnostic(project, diagnostic, timeout=21600):
+    """Permit a submitted trainer to wait; never bypass completed outcome gates."""
+    project, diagnostic = Path(project), Path(diagnostic)
+    deadline = time.monotonic() + timeout
+    print(json.dumps({'stage': 'waiting_reward_diagnostic', 'diagnostic': str(diagnostic),
+                      'optimizer_updates': 0}), flush=True)
+    while True:
+        policy = read(project / 'TRAINING_POLICY.json')
+        if policy.get('allow_rl') is not True or policy.get('rl_requested') is not True:
+            raise ValueError('RL authorization withdrawn while waiting for diagnostic')
+        lifecycle_path = diagnostic.with_suffix('.json')
+        if lifecycle_path.exists() and read(lifecycle_path).get('status') == 'failed':
+            raise ValueError('Reward diagnostic failed; inspect its preserved log')
+        done_path, summary_path = diagnostic / 'worker_exit.json', diagnostic / 'summary.json'
+        if done_path.exists():
+            done = read(done_path)
+            summary = read(summary_path)
+            if not (done.get('exit_code') == 0 and summary.get('groups_complete') == 16
+                    and summary.get('pending_groups') == 0
+                    and summary.get('groups_with_nonzero_variance', 0) > 0):
+                raise ValueError('Completed diagnostic has missing rewards or no learning signal')
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError('Diagnostic wait expired; never manufacture completed evidence')
+        time.sleep(min(5., max(0., deadline - time.monotonic())))
 
 
 def selected_source_gate(project, model, evaluation):

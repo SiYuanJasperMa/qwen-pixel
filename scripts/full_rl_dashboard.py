@@ -25,7 +25,18 @@ def collect(base):
               and gradient.get('trainable_parameters')==27356728560)
     phase='failed' if lifecycle.get('status')=='failed' else 'training' if verified and lifecycle.get('status')=='running' else (
         'updates_observed_process_not_running' if verified else 'canary_unverified' if observed else
-        'loading' if ready else 'waiting_sft2_evaluation')
+        'loading' if ready or lifecycle.get('status')=='running' else 'waiting_reward_diagnostic')
+    diagnostic_life=read(runs/plan.get('reward_diagnostic_lifecycle','full_rl27_diagnostic_sft1_v1.json'))
+    diagnostic_dir=runs/'full_rl27_diagnostic_sft1_v1'
+    diagnostic_summary=read(diagnostic_dir/'summary.json')
+    if not observed and lifecycle.get('status') not in ('running','failed'):
+        if diagnostic_life.get('status')=='running':phase='reward_diagnostic'
+        elif diagnostic_life.get('status')=='failed':phase='reward_diagnostic_failed'
+    diagnostic={'status':diagnostic_life.get('status'),
+        'model_loaded':bool(read(diagnostic_dir/'model_ready.json')),
+        'completed_groups':diagnostic_summary.get('groups_complete'),
+        'scheduled_groups':16,'eligible_groups':diagnostic_summary.get('groups_with_nonzero_variance'),
+        'pending_groups':diagnostic_summary.get('pending_groups')}
     complete=read(folder/'summary.json')
     if complete.get('completed') is True and complete.get('optimizer_updates')==100 and verified:phase='updates_complete'
     metrics=[]
@@ -48,7 +59,7 @@ def collect(base):
             'overall_pass_rate':final.get('overall_pass_rate') if final.get('final_comparison_ready') else None,
             'final_comparison_ready':final.get('final_comparison_ready') is True})
     return {'run_name':name,'method':'full_parameter_grpo','phase':phase,'planned_updates':100,
-        'runtime_code_commit':plan.get('runtime_code_commit'),
+        'runtime_code_commit':plan.get('runtime_code_commit'),'diagnostic':diagnostic,'source_step':plan.get('source_step'),
         'observed_optimizer_updates':observed,'verified_full_update_canary':verified,'started':verified,
         'loaded_ranks':len(ready),'reference_frozen_verified':gradient.get('reference_unchanged') is True,
         'reward_weights':plan.get('reward_weights',{}),'group_size':8,'sampling_temperature':.8,
