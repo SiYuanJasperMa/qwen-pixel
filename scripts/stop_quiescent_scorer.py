@@ -7,7 +7,12 @@ import signal
 import time
 
 
-def owned(argv,command):return argv==command
+def owned(argv,command):
+    if command[:1]==['env']:
+        position=1
+        while position<len(command) and '=' in command[position]:position+=1
+        command=command[position:]
+    return argv==command
 
 
 def active_cache_locks(proc,pid,cache):
