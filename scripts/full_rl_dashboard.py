@@ -29,7 +29,7 @@ def collect(base):
     diagnostic_life=read(runs/plan.get('reward_diagnostic_lifecycle','full_rl27_diagnostic_sft1_v1.json'))
     diagnostic_dir=runs/'full_rl27_diagnostic_sft1_v1'
     diagnostic_summary=read(diagnostic_dir/'summary.json')
-    if not observed and lifecycle.get('status') not in ('running','failed'):
+    if not observed and not ready and lifecycle.get('status')!='failed':
         if diagnostic_life.get('status')=='running':phase='reward_diagnostic'
         elif diagnostic_life.get('status')=='failed':phase='reward_diagnostic_failed'
     diagnostic={'status':diagnostic_life.get('status'),

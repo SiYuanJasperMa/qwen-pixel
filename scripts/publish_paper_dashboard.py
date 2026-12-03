@@ -43,6 +43,8 @@ def main():
     parser.add_argument('--once', action='store_true')
     parser.add_argument('--interval', type=int, default=300)
     parser.add_argument('--token-file', type=Path)
+    parser.add_argument('--use-formal-cache', action='store_true',
+                        help='Reuse dated formal benchmark cache while refreshing training and RL evidence')
     args = parser.parse_args()
     # Retain the open descriptor for the entire process lifetime.
     (RUNTIME / 'tmp').mkdir(parents=True, exist_ok=True)
@@ -57,7 +59,7 @@ def main():
     while True:
         try:
             active_renderer = load_renderer()
-            folder, assets = active_renderer.build()
+            folder, assets = active_renderer.build(refresh_formal=not args.use_formal_cache)
             current = verify_training_snapshot(BASE, folder)
             commit = api.upload_folder(repo_id='HuggingFriends/qwen-pixel-live', repo_type='space',
                                        folder_path=str(folder),

@@ -46,3 +46,12 @@ def test_running_diagnostic_is_not_reported_as_optimizer_update(tmp_path):
     value=dashboard.collect(tmp_path)
     assert value['phase']=='reward_diagnostic'
     assert value['started'] is False and value['observed_optimizer_updates']==0
+
+
+def test_submitted_trainer_waiting_diagnostic_is_not_model_loading(tmp_path):
+    runs=tmp_path/'runs';runs.mkdir()
+    (runs/'full_rl27_native_fsdp8_v1.json').write_text(json.dumps({'status':'running'}))
+    (runs/'full_rl27_diagnostic_sft1_v1.json').write_text(json.dumps({'status':'running'}))
+    value=dashboard.collect(tmp_path)
+    assert value['phase']=='reward_diagnostic'
+    assert value['loaded_ranks']==0 and value['started'] is False
