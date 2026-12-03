@@ -32,8 +32,9 @@ def verify_training_snapshot(base, folder):
             'fresh_qualified_rows': manifest['fresh_qualified_rows']}
 
 
-def acquire_publisher_lock(base):
-    path = Path(base) / 'runtime/dashboard_publisher.lock'
+def acquire_publisher_lock(base, lock_directory=None):
+    directory = Path(lock_directory) if lock_directory is not None else Path(base) / 'runtime'
+    path = directory / 'dashboard_publisher.lock'
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open('a+')
     try:

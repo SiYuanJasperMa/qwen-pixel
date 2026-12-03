@@ -2,32 +2,54 @@
 import math
 import statistics
 
-VERSION = 'full27_source_only_continuous_grpo_v1'
+VERSION = 'full27_source_only_format_outcome_grpo_v2'
 DIMENSIONS = ('instruction_adherence', 'preservation', 'visual_quality', 'target_extent_score')
 JUDGE_PROTOCOL = 'paper_gpt56sol_two_image_low_v3'
 SAMPLING = {'temperature': .8, 'top_p': 1., 'top_k': -1,
             'repetition_penalty': 1., 'max_tokens': 6144,
             'logprobs_mode': 'processed_logprobs'}
+REWARD_WEIGHTS = {'format': .05, 'execution': .05, 'continuous_effect': .55,
+                  'strict_success': .35, 'no_op_penalty': .10}
 
 
-def outcome_reward(execution, judge=None, *, confirmed_failure=False, no_op=False):
+def outcome_reward(execution, judge=None, *, format_pass=None,
+                   confirmed_failure=False, no_op=False):
+    if type(format_pass) not in (bool, type(None)):
+        raise ValueError('Format pass requires a verified boolean or pending evidence')
+    if format_pass is None and execution.get('status') == 'passed' and execution.get('output'):
+        format_pass = True
+    format_reward = REWARD_WEIGHTS['format'] * format_pass if format_pass is not None else None
+    components = {'format_pass': format_pass, 'format_reward': format_reward,
+                  'execution_reward': None, 'effect_reward': None,
+                  'strict_success_reward': None, 'no_op_penalty': 0.}
     terminal = {'failed', 'rejected', 'parse_error', 'policy_violation', 'truncated'}
     if execution.get('status') in terminal and confirmed_failure:
-        return {'status': 'known_execution_failure', 'reward': 0., 'strict_pass': False}
+        components.update(execution_reward=0., effect_reward=0., strict_success_reward=0.)
+        return {'status': 'known_execution_failure' if format_pass is not None else 'format_pending',
+                'reward': format_reward, 'strict_pass': False, 'components': components}
     if execution.get('status') != 'passed' or not execution.get('output'):
-        return {'status': 'execution_pending', 'reward': None, 'strict_pass': None}
+        return {'status': 'execution_pending', 'reward': None, 'strict_pass': None, 'components': components}
+    if format_pass is not True:
+        return {'status': 'format_execution_conflict', 'reward': None, 'strict_pass': None, 'components': components}
+    components['execution_reward'] = REWARD_WEIGHTS['execution']
     if judge is None:
-        return {'status': 'judge_pending', 'reward': None, 'strict_pass': None}
+        return {'status': 'judge_pending', 'reward': None, 'strict_pass': None, 'components': components}
     if (not all(type(judge.get(k)) in (int, float) and math.isfinite(judge[k])
                 and 1 <= judge[k] <= 5 for k in DIMENSIONS)
             or type(judge.get('target_extent_complete')) is not bool):
-        return {'status': 'judge_pending', 'reward': None, 'strict_pass': None}
+        return {'status': 'judge_pending', 'reward': None, 'strict_pass': None, 'components': components}
     strict = all(judge[k] >= 4 for k in DIMENSIONS) and judge['target_extent_complete'] is True
     quality = statistics.mean((judge[k]-1)/4 for k in DIMENSIONS)
     instruction_gate = (judge['instruction_adherence']-1)/4
-    reward = 0. if no_op else .8 * instruction_gate * quality + .2 * strict
+    strict = strict and not no_op
+    components.update(effect_reward=0. if no_op else REWARD_WEIGHTS['continuous_effect'] * instruction_gate * quality,
+                      strict_success_reward=REWARD_WEIGHTS['strict_success'] * strict,
+                      no_op_penalty=REWARD_WEIGHTS['no_op_penalty'] if no_op else 0.)
+    reward = 0. if no_op else sum(components[k] for k in
+        ('format_reward','execution_reward','effect_reward','strict_success_reward'))
     return {'status': 'judged', 'reward': float(reward), 'strict_pass': strict,
-            'instruction_gate': instruction_gate, 'continuous_quality': quality, 'no_op': no_op}
+            'instruction_gate': instruction_gate, 'continuous_quality': quality, 'no_op': no_op,
+            'components': components}
 
 
 def group_statistics(outcomes, group_size=8, epsilon=1e-4):

@@ -18,7 +18,8 @@ prepare=load('grpo_tasks',ROOT/'rl/prepare_full_grpo_tasks.py')
 
 def judge(**changes):
     result={k:5 for k in protocol.DIMENSIONS}
-    result.update(target_extent_complete=True, **changes)
+    result['target_extent_complete']=True
+    result.update(changes)
     return result
 
 
@@ -27,7 +28,7 @@ def test_unknown_execution_and_judge_stay_pending():
     assert protocol.outcome_reward({'status':'passed','output':'image.png'})['reward'] is None
     assert protocol.outcome_reward({'status':'failed'})['reward'] is None
     assert protocol.outcome_reward({'status':'passed','output':None},judge())['reward'] is None
-    assert protocol.outcome_reward({'status':'failed'},confirmed_failure=True)['reward']==0
+    assert protocol.outcome_reward({'status':'failed'},format_pass=False,confirmed_failure=True)['reward']==0
 
 
 def test_raw_pass_with_quality_three_is_not_strict_success():
@@ -40,9 +41,23 @@ def test_raw_pass_with_quality_three_is_not_strict_success():
 
 def test_instruction_gate_and_noop_prevent_easy_quality_reward():
     execution={'status':'passed','output':'image.png'}
-    assert protocol.outcome_reward(execution,judge(instruction_adherence=1))['reward']==0
+    assert protocol.outcome_reward(execution,judge(instruction_adherence=1))['reward']==.1
     assert protocol.outcome_reward(execution,judge(),no_op=True)['reward']==0
     assert protocol.outcome_reward(execution,judge())['reward']==1
+
+
+def test_format_reward_is_small_and_execution_failure_has_no_effect_reward():
+    value=protocol.outcome_reward({'status':'failed'},format_pass=True,confirmed_failure=True)
+    assert value['reward']==.05 and value['components']['effect_reward']==0
+    pending=protocol.outcome_reward({'status':'passed','output':'image.png'},format_pass=True)
+    assert pending['reward'] is None and pending['components']['format_reward']==.05
+
+
+def test_strict_pass_reward_exceeds_all_nonpassing_quality_rewards():
+    execution={'status':'passed','output':'image.png'}
+    strict=protocol.outcome_reward(execution,judge(**{k:4 for k in protocol.DIMENSIONS}))
+    partial=protocol.outcome_reward(execution,judge(target_extent_complete=False))
+    assert strict['strict_pass'] and strict['reward'] > partial['reward']
 
 
 @pytest.mark.parametrize('value',[None,True,math.nan,6,0])

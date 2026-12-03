@@ -14,7 +14,7 @@ sys.path.insert(0, str(CODE))
 sys.path.insert(0, str(CODE/'scripts'))
 sys.path.insert(0, str(CODE/'rl'))
 sys.path.insert(0, str(CODE/'benchmarks/five_suite_20261128'))
-from full_grpo_protocol import VERSION, SAMPLING, outcome_reward, group_statistics, validate_rollout_identity
+from full_grpo_protocol import VERSION, SAMPLING, REWARD_WEIGHTS, outcome_reward, group_statistics, validate_rollout_identity
 
 
 def digest(path):
@@ -104,7 +104,7 @@ def main():
         repetition_penalty=1.,max_tokens=6144,logprobs=1,stop_token_ids=[eos],seed=42)
     policy_version='sft2-step5030:'+digest(a.model/'training_identity.json')
     save(a.out/'model_ready.json',{'policy_version':policy_version,'model':str(a.model),
-        'training_tasks_sha256':a.tasks_sha256,'sampling':SAMPLING,'scope':'reward_diagnostic_only',
+        'training_tasks_sha256':a.tasks_sha256,'sampling':SAMPLING,'reward_weights':REWARD_WEIGHTS,'scope':'reward_diagnostic_only',
         'rl_optimizer_updates':0,'ready_at':time.time(),'script_sha256':digest(__file__)})
     groups=[]
     for i,task in enumerate(tasks):
@@ -139,12 +139,13 @@ def main():
             validate_rollout_identity(rollout,task,policy_version,prompt_ids)
             (sample/'completion.txt').write_text(completion.text)
             save(sample/'rollout.json',rollout)
-            execution={}; raw_judge=None; failure=False; no_op=False
+            execution={}; raw_judge=None; failure=False; no_op=False; format_pass=False
             if completion.finish_reason=='length':
                 execution={'status':'truncated','output':None}; failure=True
             else:
                 try:
                     code=parse_answer(completion.text)['executable_code']; audit(code)
+                    compile(code,'<pixel_program>','exec'); format_pass=True
                     (sample/'program.py').write_text(code)
                     execution=run_code(code,Path(task['image']),sample/'edited.png')
                     failure=execution.get('status') in ('failed','rejected')
@@ -160,14 +161,20 @@ def main():
                     raw_judge=saved['judge']
                 except Exception as exc:
                     execution['judge_error']=type(exc).__name__+': '+str(exc)[:500]
-            reward=outcome_reward(execution,raw_judge,confirmed_failure=failure,no_op=no_op)
+            reward=outcome_reward(execution,raw_judge,format_pass=format_pass,
+                confirmed_failure=failure,no_op=no_op)
             save(sample/'outcome.json',{'execution':execution,'raw_judge':raw_judge,
                 'raw_pass':raw_judge.get('pass') if raw_judge else None,'normalized_outcome':reward})
             return reward
         with ThreadPoolExecutor(max_workers=8) as pool:
             outcomes=list(pool.map(score,enumerate(response.outputs)))
         stats=group_statistics(outcomes)
-        record={'group':i,'task_id':task['id'],'dataset':task['dataset'],**stats,'optimizer_updates':0}
+        record={'group':i,'task_id':task['id'],'dataset':task['dataset'],**stats,'optimizer_updates':0,
+                'format_passes':sum(o['components']['format_pass'] is True for o in outcomes),
+                'valid_image_outputs':sum(o['components']['execution_reward']==.05 for o in outcomes),
+                'strict_successes':sum(o['strict_pass'] is True for o in outcomes),
+                'effect_rewards':[o['components']['effect_reward'] for o in outcomes],
+                'format_rewards':[o['components']['format_reward'] for o in outcomes]}
         save(folder/'group.json',record); groups.append(record)
         save(a.out/'summary.json',{'protocol':VERSION,'groups_complete':len(groups),
             'groups_scheduled':16,'sampled_completions':8*len(groups),

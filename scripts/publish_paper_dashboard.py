@@ -16,11 +16,12 @@ import build_training_dashboard as renderer
 from build_training_dashboard import BASE
 
 ROOT = Path(os.environ.get('QWEN_PIXEL_PROJECT', Path(__file__).resolve().parents[1]))
+RUNTIME = Path(os.environ.get('QWEN_PIXEL_DASHBOARD_RUNTIME', ROOT / 'benchmarks/five_suite_20261128/runtime'))
 os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
-os.environ['HF_HOME'] = str(ROOT / 'benchmarks/five_suite_20261128/runtime/dashboard_hf')
-os.environ['HF_XET_CACHE'] = str(ROOT / 'benchmarks/five_suite_20261128/runtime/dashboard_hf/xet')
+os.environ['HF_HOME'] = str(RUNTIME / 'dashboard_hf')
+os.environ['HF_XET_CACHE'] = str(RUNTIME / 'dashboard_hf/xet')
 os.environ['HF_HUB_DISABLE_XET'] = '1'
-os.environ['TMPDIR'] = str(ROOT / 'benchmarks/five_suite_20261128/runtime/tmp')
+os.environ['TMPDIR'] = str(RUNTIME / 'tmp')
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / 'scripts'))
 from publish_magicbrush_teacher_progress import token
@@ -44,7 +45,8 @@ def main():
     parser.add_argument('--token-file', type=Path)
     args = parser.parse_args()
     # Retain the open descriptor for the entire process lifetime.
-    publisher_lock = acquire_publisher_lock(BASE)
+    (RUNTIME / 'tmp').mkdir(parents=True, exist_ok=True)
+    publisher_lock = acquire_publisher_lock(BASE, RUNTIME)
     if args.token_file:
         if args.token_file.stat().st_mode & 0o077:
             raise ValueError('Dashboard token file must have owner-only permissions')
@@ -70,7 +72,8 @@ def main():
                        'collector_sha256': hashlib.sha256(Path(active_renderer.experiments.__file__).read_bytes()).hexdigest(),
                        'template_sha256': hashlib.sha256(Path(active_renderer.__file__).with_name('training_dashboard.html').read_bytes()).hexdigest(),
                        'snapshot_guard_sha256': hashlib.sha256(Path(snapshot_guard.__file__).read_bytes()).hexdigest()}
-            (BASE / 'dashboard_publication.json').write_text(json.dumps(receipt, indent=2) + '\n')
+            publication = Path(os.environ.get('QWEN_PIXEL_DASHBOARD_RECEIPT', BASE / 'dashboard_publication.json'))
+            publication.write_text(json.dumps(receipt, indent=2) + '\n')
             print(json.dumps(receipt), flush=True)
         except Exception as exc:
             print(json.dumps({'status': 'publish_error', 'type': type(exc).__name__,

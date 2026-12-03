@@ -11,7 +11,7 @@ import time
 
 ROOT = Path(os.environ.get('QWEN_PIXEL_PROJECT', Path(__file__).resolve().parents[1]))
 BASE = ROOT / 'benchmarks/five_suite_20261128'
-OUT = BASE / 'web_training_dashboard_v1'
+OUT = Path(os.environ.get('QWEN_PIXEL_DASHBOARD_OUTPUT', BASE / 'web_training_dashboard_v1'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 _collector_spec = importlib.util.spec_from_file_location('collect_dashboard_experiments',
     Path(__file__).with_name('collect_dashboard_experiments.py'))
