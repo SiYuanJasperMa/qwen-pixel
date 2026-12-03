@@ -409,7 +409,7 @@ def collect():
         'lifecycle':full_lifecycle, 'loaded_ranks':len(full_ready),
         'nonzero_update_verified':full_gradient.get('nonzero_update') is True,
         'vision_update_verified':full_gradient.get('includes_vision') is True,
-        'resume_verified':read(full_dir/'resume_verified.json'),
+        'resume_verified':{k:v for k,v in read(full_dir/'resume_verified.json').items() if k!='resumed_from'},
         'latest':{k:full_metrics[-1].get(k) for k in ['step','loss','supervised_tokens','dataset_passes','global_batch']} if full_metrics else {},
         'curve':[[full_metrics[i]['supervised_tokens'],sum(r['loss'] for r in full_metrics[max(0,i-29):i+1])/len(full_metrics[max(0,i-29):i+1])]
                  for i in sorted(set([*range(0,len(full_metrics),10),len(full_metrics)-1])) if i>=0],
