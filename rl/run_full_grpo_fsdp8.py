@@ -26,6 +26,27 @@ def read(path):return json.loads(Path(path).read_text())
 def sha(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def init_uid_weight_engine(rank, workers, client, source, device):
+    """Official NCCL UID handshake, avoiding the IPv4-only TCPStore wrapper."""
+    import base64
+    from concurrent.futures import ThreadPoolExecutor
+    from vllm.distributed.device_communicators.pynccl_wrapper import NCCLLibrary
+    from vllm.distributed.weight_transfer.nccl_common import uid_init_process_group
+    from vllm.distributed.weight_transfer.nccl_engine import NCCLTrainerWeightTransferEngine
+    engine=NCCLTrainerWeightTransferEngine(client=client,source=source,is_sender=rank==0,
+        packed=True,packed_buffer_size_bytes=64*1024**2,packed_num_buffers=2)
+    if rank==0:
+        unique_id=bytes(NCCLLibrary().ncclGetUniqueId())
+        payload={'rank_offset':1,'world_size':1+workers,
+            'nccl_unique_id_b64':base64.b64encode(unique_id).decode('ascii'),
+            'packed':True,'packed_buffer_size_bytes':64*1024**2,'packed_num_buffers':2}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future=pool.submit(client.init_weight_transfer_engine,payload)
+            engine.model_update_group=uid_init_process_group(unique_id,0,1+workers,device)
+            future.result()
+    return engine
+
+
 def verify_release():
     identity=read(CODE/'release_identity.json');commit=identity['commit_sha']
     if len(commit)!=40 or CODE.name!=commit or any(c not in '0123456789abcdef' for c in commit):
@@ -189,6 +210,7 @@ def main():
     p.add_argument('--max-new-tokens',type=int,default=6144);p.add_argument('--clip',type=float,default=.2)
     p.add_argument('--rollout-workers',type=int,default=1)
     p.add_argument('--wait-diagnostic',action='store_true')
+    p.add_argument('--transfer-mode',choices=['tcp','uid'],default='tcp')
     a=p.parse_args()
     for key,value in vars(a).items():
         if isinstance(value,Path):setattr(a,key,value.resolve())
@@ -257,9 +279,12 @@ def main():
                 or ready.get('tensor_parallel_size')!=a.rollout_workers):raise ValueError('Rollout worker identity mismatch')
     source=FSDPWeightSource(policy,rank,io_group,device)
     from vllm.distributed.weight_transfer.nccl_engine import NCCLTrainerInitInfo,NCCLTrainerWeightTransferEngine
-    engine=NCCLTrainerWeightTransferEngine.trainer_init(
-        NCCLTrainerInitInfo(rank=rank,master_address=a.transfer_host,master_port=a.transfer_port,world_size=1+a.rollout_workers,
-            packed=True,packed_buffer_size_bytes=64*1024**2,packed_num_buffers=2),client=client,source=source)
+    if a.transfer_mode=='uid':
+        engine=init_uid_weight_engine(rank,a.rollout_workers,client,source,device)
+    else:
+        engine=NCCLTrainerWeightTransferEngine.trainer_init(
+            NCCLTrainerInitInfo(rank=rank,master_address=a.transfer_host,master_port=a.transfer_port,world_size=1+a.rollout_workers,
+                packed=True,packed_buffer_size_bytes=64*1024**2,packed_num_buffers=2),client=client,source=source)
     source.refresh();engine.send_weights();source.release();dist.barrier(group=io_group)
     updates=0;started=time.time()
     for group in range(a.max_groups):
