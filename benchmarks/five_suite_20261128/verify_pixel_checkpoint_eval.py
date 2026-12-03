@@ -41,9 +41,25 @@ def classifier(base):
     return module.classify
 
 
+def supplement_code_failure(verdict,generation,case):
+    """Close an omitted Python mapping error only with complete saved evidence."""
+    execution=generation.get('execution') or {};meta=generation.get('call_metadata') or {}
+    error=str(execution.get('error','')).strip()
+    if (verdict.get('status')=='execution_pending' and execution.get('status')=='failed'
+            and error.startswith('Traceback (most recent call last):') and 'run.py' in error
+            and error.splitlines()[-1].startswith('KeyError:')
+            and meta.get('finish_reason')=='stop' and meta.get('truncated') is False
+            and meta.get('output_tokens',0)>0
+            and (case/'program.py').is_file() and (case/'visible_answer.txt').is_file()):
+        return {'status':'method_failure','image_pass':False,'reason':error,
+                'failure_kind':'unhandled_mapping_key_in_generated_program','completed_response_evidence':True}
+    return verdict
+
+
 def saved_outcome(task,folder,score,classify,project,require_case_output=True):
     case=folder/'cases'/task['id'];generation=read(case/'result.json')
     verdict=classify(task,generation,score,case)
+    verdict=supplement_code_failure(verdict,generation,case)
     if score and (score.get('case_id')!=task['id'] or score.get('model')!=folder.name):
         raise ValueError('Score model/case identity mismatch')
     if verdict['status']=='judged':
@@ -109,6 +125,7 @@ def verify(project,folder,method,reference_names):
                     or len(input_id.get('hf_input_ids_sha256',''))!=64 or (case/'input_mismatch.json').exists()):
                 raise ValueError('Saved completion/input identity mismatch')
             hashes.append({'id':task['id'],**{n:sha(case/n) for n in names},
+                'program_sha256':sha(case/'program.py') if (case/'program.py').is_file() else None,
                 'score_sha256':sha(score_root/(task['id']+'.json')) if score else None})
         else:
             verdict={'status':'generation_pending','reason':'Required single-call evidence missing'}

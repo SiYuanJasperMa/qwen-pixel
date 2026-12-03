@@ -7,7 +7,7 @@ import pytest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'benchmarks/five_suite_20261128'))
 from pixel_paired_statistics import mcnemar_exact,cluster_sign_exact,paired,holm
-from verify_pixel_checkpoint_eval import strict
+from verify_pixel_checkpoint_eval import strict,supplement_code_failure
 
 
 def test_exact_mcnemar_matches_known_discordant_cases():
@@ -50,3 +50,22 @@ def test_strict_frozen_threshold_preserves_raw_pass():
     assert strict(raw) is False and raw['judge']['pass'] is True
     raw['judge']['visual_quality']=4
     assert strict(raw) is True
+
+
+def test_complete_saved_key_error_is_known_program_failure(tmp_path):
+    (tmp_path/'program.py').write_text("def edit(image): return glyphs['g']\n")
+    (tmp_path/'visible_answer.txt').write_text('completed program answer')
+    generation={'execution':{'status':'failed','error':'Traceback (most recent call last):\n  File "run.py", line1, in edit\nKeyError: \'g\''},
+                'call_metadata':{'finish_reason':'stop','truncated':False,'output_tokens':100}}
+    value=supplement_code_failure({'status':'execution_pending'},generation,tmp_path)
+    assert value['status']=='method_failure' and value['image_pass'] is False
+    (tmp_path/'program.py').unlink()
+    assert supplement_code_failure({'status':'execution_pending'},generation,tmp_path)['status']=='execution_pending'
+
+
+def test_unknown_or_truncated_trace_is_not_a_confirmed_key_error(tmp_path):
+    (tmp_path/'program.py').write_text('program')
+    (tmp_path/'visible_answer.txt').write_text('answer')
+    generation={'execution':{'status':'failed','error':'Connection broken; KeyError somewhere'},
+                'call_metadata':{'finish_reason':'stop','truncated':False,'output_tokens':100}}
+    assert supplement_code_failure({'status':'execution_pending'},generation,tmp_path)['status']=='execution_pending'
