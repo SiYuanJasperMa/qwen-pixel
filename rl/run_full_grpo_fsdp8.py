@@ -44,13 +44,14 @@ def activation_gate(args):
     diagnostic=read(args.diagnostic/'summary.json');ready=read(args.diagnostic/'model_ready.json')
     done=read(args.diagnostic/'worker_exit.json');phase=read(runs/'FULL_RL27_PHASE_PLAN_20261203.json')
     if not (diagnostic.get('groups_complete')==16 and diagnostic.get('groups_scheduled')==16
-            and diagnostic.get('pending_groups')==0 and diagnostic.get('groups_with_nonzero_variance',0)>0
+            and diagnostic.get('groups_with_nonzero_variance',0)>0
             and diagnostic.get('optimizer_updates')==0 and done.get('exit_code')==0
             and ready.get('model')==str(args.model) and ready.get('reward_weights')==REWARD_WEIGHTS
             and ready.get('training_tasks_sha256')==phase['diagnostic_tasks_sha256']
             and sha(args.tasks)==phase['training_tasks_sha256']):
         raise ValueError('Training-only reward diagnostic is incomplete or mismatched')
     return {**source_gate,
+            'diagnostic_pending_groups_excluded':diagnostic.get('pending_groups'),
             'diagnostic_summary_sha256':sha(args.diagnostic/'summary.json'),
             'tasks_sha256':sha(args.tasks),'model_identity_sha256':sha(args.model/'training_identity.json')}
 

@@ -12,7 +12,7 @@ def collect(base):
     base=Path(base);runs=base/'runs';plan=read(runs/'FULL_RL27_PHASE_PLAN_20261203.json')
     name=plan.get('run_name','full_rl27_native_fsdp8_v1');folder=runs/name/'train'
     if not folder.resolve().is_relative_to(runs.resolve()):raise ValueError('RL run path leaves the campaign')
-    lifecycle=read(runs/(name+'.json'));state=read(folder/'state.json');gradient=read(folder/'gradient_check.json')
+    lifecycle=read(runs/plan.get('trainer_lifecycle',name+'.json'));state=read(folder/'state.json');gradient=read(folder/'gradient_check.json')
     ready=[read(p) for p in folder.glob('model_ready_rank*.json')]
     events=[read(p) for p in (folder/'optimizer_events').glob('*.json')]
     observed=max([e.get('optimizer_updates',0) for e in events]+[state.get('optimizer_updates',0)])

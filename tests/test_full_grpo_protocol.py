@@ -31,6 +31,12 @@ def test_unknown_execution_and_judge_stay_pending():
     assert protocol.outcome_reward({'status':'failed'},format_pass=False,confirmed_failure=True)['reward']==0
 
 
+def test_observed_opencv_dtype_error_is_program_failure_but_allocation_stays_unknown():
+    error='Traceback (most recent call last):\n cv2.error: OpenCV: Unsupported format or combination of formats'
+    assert protocol.confirmed_program_failure({'status':'failed','error':error})
+    assert not protocol.confirmed_program_failure({'status':'failed','error':'cv2.error: Failed to allocate memory'})
+
+
 def test_raw_pass_with_quality_three_is_not_strict_success():
     raw=judge(visual_quality=3, **{'pass':True})
     value=protocol.outcome_reward({'status':'passed','output':'image.png'},raw)
