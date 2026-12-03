@@ -49,31 +49,10 @@ def main():
     for key,value in vars(a).items():
         if isinstance(value,Path):setattr(a,key,value.resolve())
     if a.out.exists(): raise ValueError('Fresh diagnostic output required; never replay unknown calls')
-    policy=json.loads((a.project/'TRAINING_POLICY.json').read_text())
-    if not (policy.get('rl_requested') is True and policy.get('full_sft_planned_epochs') == 2):
-        raise ValueError('Current policy does not request two-epoch SFT then RL')
-    marker=json.loads((a.model/'checkpoint_complete.json').read_text())
-    identity=json.loads((a.model/'training_identity.json').read_text())
-    validation=json.loads(a.validation_receipt.read_text())
-    receipt=json.loads((a.model.parent/'user_stop_receipt.json').read_text())
-    from full_sft_stop_status import verified_stop
-    runs=a.project/'benchmarks/five_suite_20261128/runs'
-    pointer=json.loads((runs/'current_full_sft27_training.json').read_text())
-    lifecycle=json.loads((runs/(pointer['run_name']+'.json')).read_text())
-    latest=json.loads((a.model.parent/'metrics.jsonl').read_text().splitlines()[-1])
-    stop=verified_stop(a.model.parent,pointer['run_name'],pointer,policy,lifecycle,latest)
-    validation_tasks=a.project/'benchmarks/five_suite_20261128/inputs/editval200_v1/tasks.jsonl'
-    if not (marker.get('step') == identity.get('step') == receipt.get('selected_model_step') == 5030
-            and marker.get('full_model') is True and marker.get('includes_vision') is True
-            and identity.get('data_sha256') == policy.get('comparison_data_sha256')
-            and receipt.get('all_training_processes_stopped') is True
-            and receipt.get('status') == 'stopped_at_complete_checkpoint'
-            and validation.get('step') == 5030 and validation.get('completed') == 200
-            and validation.get('final_comparison_ready') is True
-            and stop['verified'] is True
-            and validation.get('tasks_sha256') == digest(validation_tasks)
-            and validation.get('training_data_sha256') == policy.get('comparison_data_sha256')):
-        raise ValueError('Two-epoch stop and complete validation gate has not closed')
+    from full_grpo_activation import selected_source_gate
+    from run_full_grpo_fsdp8 import verify_release
+    gate=selected_source_gate(a.project,a.model,a.validation_receipt)
+    code_commit=verify_release()
     if digest(a.tasks) != a.tasks_sha256: raise ValueError('Diagnostic tasks changed')
     tasks=[json.loads(line) for line in a.tasks.read_text().splitlines()]
     if len(tasks)!=16 or len({t['id'] for t in tasks})!=16:
@@ -104,10 +83,10 @@ def main():
         enforce_eager=True,kernel_config={'enable_jit_warmup':False})
     sampling=SamplingParams(n=8,temperature=.8,top_p=1.,top_k=-1,
         repetition_penalty=1.,max_tokens=6144,logprobs=1,stop_token_ids=[eos],seed=42)
-    policy_version='sft2-step5030:'+digest(a.model/'training_identity.json')
+    policy_version='sft1-step2515:'+digest(a.model/'training_identity.json')
     save(a.out/'model_ready.json',{'policy_version':policy_version,'model':str(a.model),
         'training_tasks_sha256':a.tasks_sha256,'sampling':SAMPLING,'reward_weights':REWARD_WEIGHTS,'scope':'reward_diagnostic_only',
-        'rl_optimizer_updates':0,'ready_at':time.time(),'script_sha256':digest(__file__)})
+        'activation_gate':gate,'code_commit':code_commit,'rl_optimizer_updates':0,'ready_at':time.time(),'script_sha256':digest(__file__)})
     groups=[]
     for i,task in enumerate(tasks):
         folder=a.out/f'group-{i:02d}'; folder.mkdir()

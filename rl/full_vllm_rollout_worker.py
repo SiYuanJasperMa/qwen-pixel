@@ -34,7 +34,7 @@ def clear_updated_weight_caches(engine):
 
 def main():
     p=argparse.ArgumentParser()
-    for name in ['project','model','queue','critic-dir','out','runtime','tasks','sft2-evaluation','diagnostic']:
+    for name in ['project','model','queue','critic-dir','out','runtime','tasks','sft-evaluation','diagnostic']:
         p.add_argument('--'+name,type=Path,required=True)
     p.add_argument('--run-id',required=True);p.add_argument('--gpu',required=True)
     p.add_argument('--group-size',type=int,default=8);p.add_argument('--temperature',type=float,default=.8)
@@ -53,8 +53,8 @@ def main():
     gate=activation_gate(a);code_commit=verify_release()
     training_tasks={t['id']:t for t in map(json.loads,a.tasks.read_text().splitlines())}
     identity=json.loads((a.model/'training_identity.json').read_text())
-    if identity.get('step')!=5030 or identity.get('all_parameters_trainable') is not True:
-        raise ValueError('Rollout worker only accepts the complete full SFT2 model')
+    if identity.get('step')!=2515 or identity.get('all_parameters_trainable') is not True:
+        raise ValueError('Rollout worker only accepts the complete selected full SFT1 model')
     configure(a.runtime,short_ipc=True);os.environ['CUDA_VISIBLE_DEVICES']=a.gpu
     os.environ['QWEN_PIXEL_PROJECT']=str(a.project)
     from PIL import Image

@@ -10,6 +10,34 @@ def verified_stop(folder, run_name, pointer, policy, lifecycle, latest):
         return {'verified': False, 'reason': 'receipt_not_present'}
     try:
         receipt = json.loads(path.read_text())
+        if receipt.get('status') == 'stopped_immediately_by_user':
+            checkpoint = Path(receipt['selected_model'])
+            bound = receipt['selected_checkpoint']
+            if not (policy.get('allow_continued_sft') is False
+                    and policy.get('rl_source_step') == 2515
+                    and receipt.get('run_name') == run_name
+                    and receipt.get('intentional_user_stop') is True
+                    and receipt.get('all_training_processes_stopped') is True
+                    and receipt.get('old_stop_controller_stopped') is True
+                    and receipt.get('selected_model_step') == 2515
+                    and receipt.get('selected_model_epoch') == 1.
+                    and lifecycle.get('status') not in ('running', 'starting')
+                    and lifecycle.get('exit_code') == receipt.get('raw_training_exit_code')
+                    and lifecycle.get('status') == receipt.get('raw_training_lifecycle_status')
+                    and latest.get('step') == receipt.get('actual_last_logged_step')):
+                raise ValueError('immediate_stop_identity_mismatch')
+            for name, key in [('checkpoint_complete.json', 'marker_sha256'),
+                              ('training_identity.json', 'identity_sha256'),
+                              ('model.safetensors.index.json', 'index_sha256')]:
+                if hashlib.sha256((checkpoint / name).read_bytes()).hexdigest() != bound.get(key):
+                    raise ValueError('selected_checkpoint_hash_mismatch')
+            return {'verified': True, 'reason': 'immediate_user_stop_selected_sft1',
+                    'selected_model_step': 2515, 'selected_model_epoch': 1.,
+                    'actual_last_logged_step': latest['step'],
+                    'raw_training_lifecycle_status': lifecycle['status'],
+                    'raw_training_exit_code': lifecycle['exit_code'],
+                    'receipt_sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                    'metadata_verified': True, 'full_weight_bytes_rehashed': False}
         target = pointer.get('target_steps')
         if not (type(target) is int and target == 5030
                 and policy.get('full_sft_planned_epochs') == 2

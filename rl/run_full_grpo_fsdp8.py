@@ -1,6 +1,6 @@
 """Eight-GPU native full-parameter GRPO with live vLLM weight synchronization.
 
-Starts only after the verified two-epoch model, stop receipt, complete validation
+Starts only after the verified user-selected one-epoch model, stop receipt, complete validation
 and training-only reward diagnostic. No adapters, target-image inputs or old
 LoRA smoke are accepted. The first real update verifies both vision and language.
 """
@@ -32,31 +32,15 @@ def verify_release():
         raise ValueError('RL must run from its verified fixed-commit release')
     for name in ['rl/run_full_grpo_fsdp8.py','rl/full_grpo_math.py','rl/full_grpo_queue.py',
                  'rl/full_grpo_runtime.py','rl/full_grpo_protocol.py','rl/full_vllm_rollout_worker.py',
-                 'rl/full_outcome_critic.py','rl/diagnose_full_grpo_vllm.py']:
+                 'rl/full_outcome_critic.py','rl/diagnose_full_grpo_vllm.py','rl/full_grpo_activation.py']:
         if sha(CODE/name)!=identity['files_sha256'].get(name):raise ValueError('Released RL code changed: '+name)
     return commit
 
 
 def activation_gate(args):
-    from full_sft_stop_status import verified_stop
-    base=args.project/'benchmarks/five_suite_20261128';runs=base/'runs'
-    policy=read(args.project/'TRAINING_POLICY.json');pointer=read(runs/'current_full_sft27_training.json')
-    if not (policy.get('rl_requested') is True and policy.get('full_sft_planned_epochs')==2):
-        raise ValueError('Current user authorization does not request SFT2 then full RL')
-    expected=runs/pointer['run_name']/'train/checkpoint-5030'
-    if args.model.resolve()!=expected.resolve():raise ValueError('Wrong full-model SFT2 source')
-    latest=json.loads((args.model.parent/'metrics.jsonl').read_text().splitlines()[-1])
-    life=read(runs/(pointer['run_name']+'.json'))
-    stop=verified_stop(args.model.parent,pointer['run_name'],pointer,policy,life,latest)
-    val=read(args.sft2_evaluation)
-    if not (stop['verified'] and val.get('step')==5030 and val.get('completed')==200
-            and val.get('scheduled')==200 and val.get('final_comparison_ready') is True
-            and val.get('tasks_sha256')==sha(base/'inputs/editval200_v1/tasks.jsonl')
-            and val.get('training_data_sha256')==policy['comparison_data_sha256']):
-        raise ValueError('Complete SFT2 stop/evaluation evidence is missing')
-    source=read(args.sft2_evaluation.parent/'checkpoint_source.json')
-    if source.get('checkpoint')!=str(args.model) or source.get('step')!=5030:
-        raise ValueError('Validation belongs to another checkpoint')
+    from full_grpo_activation import selected_source_gate
+    runs=args.project/'benchmarks/five_suite_20261128/runs'
+    source_gate=selected_source_gate(args.project,args.model,args.sft_evaluation)
     diagnostic=read(args.diagnostic/'summary.json');ready=read(args.diagnostic/'model_ready.json')
     done=read(args.diagnostic/'worker_exit.json');phase=read(runs/'FULL_RL27_PHASE_PLAN_20261203.json')
     if not (diagnostic.get('groups_complete')==16 and diagnostic.get('groups_scheduled')==16
@@ -66,7 +50,7 @@ def activation_gate(args):
             and ready.get('training_tasks_sha256')==phase['diagnostic_tasks_sha256']
             and sha(args.tasks)==phase['training_tasks_sha256']):
         raise ValueError('Training-only reward diagnostic is incomplete or mismatched')
-    return {'stop':stop,'evaluation_receipt_sha256':sha(args.sft2_evaluation),
+    return {**source_gate,
             'diagnostic_summary_sha256':sha(args.diagnostic/'summary.json'),
             'tasks_sha256':sha(args.tasks),'model_identity_sha256':sha(args.model/'training_identity.json')}
 
@@ -183,7 +167,7 @@ def export_checkpoint(model,processor,config,out,update,identity,rank,io_group):
 
 def main():
     p=argparse.ArgumentParser()
-    for name in ['project','model','tasks','sft2-evaluation','diagnostic','out','queue','runtime']:
+    for name in ['project','model','tasks','sft-evaluation','diagnostic','out','queue','runtime']:
         p.add_argument('--'+name,type=Path,required=True)
     p.add_argument('--run-id',required=True);p.add_argument('--transfer-host',required=True)
     p.add_argument('--transfer-port',type=int,required=True)
