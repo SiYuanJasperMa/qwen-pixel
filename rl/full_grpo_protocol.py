@@ -1,4 +1,5 @@
 """Frozen full-parameter GRPO outcome rules; pending evidence never becomes zero."""
+import ast
 import math
 import statistics
 
@@ -10,6 +11,22 @@ SAMPLING = {'temperature': .8, 'top_p': 1., 'top_k': -1,
             'logprobs_mode': 'processed_logprobs'}
 REWARD_WEIGHTS = {'format': .05, 'execution': .05, 'continuous_effect': .55,
                   'strict_success': .35, 'no_op_penalty': .10}
+
+
+def validate_edit_program(parsed):
+    code = parsed.get('executable_code')
+    if not isinstance(code, str) or not code.strip():
+        raise ValueError('Missing complete executable_code field')
+    tree = ast.parse(code)
+    functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'edit']
+    if len(functions) != 1:
+        raise ValueError('Expected one top-level def edit(image) entry point')
+    args = functions[0].args
+    if (len(args.posonlyargs) + len(args.args) != 1 or args.vararg is not None
+            or args.kwarg is not None or args.kwonlyargs):
+        raise ValueError('edit must accept exactly one image argument')
+    compile(tree, '<pixel_program>', 'exec')
+    return code
 
 
 def outcome_reward(execution, judge=None, *, format_pass=None,

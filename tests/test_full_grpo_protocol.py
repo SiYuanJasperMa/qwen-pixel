@@ -97,6 +97,18 @@ def test_only_training_rft_prompts_export_without_answers():
     assert prepare.task_from_row(r) is None
 
 
+@pytest.mark.parametrize('code',['x=1','def edit(): return 1',
+                               'def edit(image, target): return image',
+                               'async def edit(image): return image'])
+def test_format_reward_requires_complete_expected_edit_interface(code):
+    with pytest.raises(ValueError): protocol.validate_edit_program({'executable_code':code})
+
+
+def test_program_interface_validation_does_not_execute_code():
+    code='raise RuntimeError("must not execute")\ndef edit(image): return image'
+    assert protocol.validate_edit_program({'executable_code':code})==code
+
+
 def test_diagnostic_is_balanced_unique_source_and_deterministic():
     tasks=[{'id':str(i),'dataset':'a' if i%2 else 'b','source_rgb_sha256':str(i)} for i in range(40)]
     a=prepare.balanced_diagnostic(tasks);b=prepare.balanced_diagnostic(list(reversed(tasks)))

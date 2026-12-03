@@ -14,7 +14,7 @@ sys.path.insert(0, str(CODE))
 sys.path.insert(0, str(CODE/'scripts'))
 sys.path.insert(0, str(CODE/'rl'))
 sys.path.insert(0, str(CODE/'benchmarks/five_suite_20261128'))
-from full_grpo_protocol import VERSION, SAMPLING, REWARD_WEIGHTS, outcome_reward, group_statistics, validate_rollout_identity
+from full_grpo_protocol import VERSION, SAMPLING, REWARD_WEIGHTS, outcome_reward, group_statistics, validate_rollout_identity, validate_edit_program
 
 
 def digest(path):
@@ -144,15 +144,19 @@ def main():
                 execution={'status':'truncated','output':None}; failure=True
             else:
                 try:
-                    code=parse_answer(completion.text)['executable_code']; audit(code)
-                    compile(code,'<pixel_program>','exec'); format_pass=True
+                    code=validate_edit_program(parse_answer(completion.text)); audit(code)
+                    format_pass=True
                     (sample/'program.py').write_text(code)
-                    execution=run_code(code,Path(task['image']),sample/'edited.png')
-                    failure=execution.get('status') in ('failed','rejected')
                 except (ValueError, SyntaxError, KeyError) as exc:
                     execution={'status':'parse_error','output':None,'error':str(exc)[:500]}; failure=True
                 except Exception as exc:
                     execution={'status':'unknown','output':None,'error':type(exc).__name__+': '+str(exc)[:500]}
+                if format_pass:
+                    try:
+                        execution=run_code(code,Path(task['image']),sample/'edited.png')
+                        failure=execution.get('status') in ('failed','rejected')
+                    except Exception as exc:
+                        execution={'status':'unknown','output':None,'error':type(exc).__name__+': '+str(exc)[:500]}
             if execution.get('status')=='passed' and execution.get('output'):
                 no_op=rgb_digest(execution['output'])==task['source_rgb_sha256']
                 try:
