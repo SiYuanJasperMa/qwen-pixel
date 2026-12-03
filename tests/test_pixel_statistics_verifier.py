@@ -7,7 +7,7 @@ import pytest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'benchmarks/five_suite_20261128'))
 from pixel_paired_statistics import mcnemar_exact,cluster_sign_exact,paired,holm
-from verify_pixel_checkpoint_eval import strict,supplement_code_failure
+from verify_pixel_checkpoint_eval import strict,supplement_code_failure,checkpoint_score_folder
 
 
 def test_exact_mcnemar_matches_known_discordant_cases():
@@ -69,3 +69,11 @@ def test_unknown_or_truncated_trace_is_not_a_confirmed_key_error(tmp_path):
     generation={'execution':{'status':'failed','error':'Connection broken; KeyError somewhere'},
                 'call_metadata':{'finish_reason':'stop','truncated':False,'output_tokens':100}}
     assert supplement_code_failure({'status':'execution_pending'},generation,tmp_path)['status']=='execution_pending'
+
+
+def test_new_scoring_directory_keeps_legacy_references_available(tmp_path):
+    import json
+    new=tmp_path/'runs/new_scores';(new/'editval/current').mkdir(parents=True)
+    (tmp_path/'runs/current_full_sft27_training.json').write_text(json.dumps({'scorer_output':str(new)}))
+    assert checkpoint_score_folder(tmp_path,'current')==new/'editval/current'
+    assert checkpoint_score_folder(tmp_path,'legacy')==tmp_path/'runs/paper_checkpoint_scores_v3/editval/legacy'

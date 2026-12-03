@@ -444,7 +444,9 @@ def collect():
     for folder in sorted((base/'runs/editval200_v1').glob('SFT-*-vllm*')):
         identity = read(folder/'eval_run.json'); generation = read(folder/'generation_summary.json')
         source = read(folder/'checkpoint_source.json')
-        grades = [read(p) for p in (base/'runs/paper_checkpoint_scores_v3/editval'/folder.name).glob('*.json')]
+        configured_scores=Path(full_pointer.get('scorer_output',str(base/'runs/paper_checkpoint_scores_v3')))/'editval'/folder.name
+        score_folder=configured_scores if configured_scores.exists() else base/'runs/paper_checkpoint_scores_v3/editval'/folder.name
+        grades = [read(p) for p in score_folder.glob('*.json')]
         core['vllm_evaluations'].append({'name':folder.name,'engine':'vllm','scheduled':identity.get('scheduled',200),
             'generated':generation.get('recorded',0),'generation_complete':generation.get('complete') is True,
             'step':source.get('step'),'dataset_passes':source.get('dataset_passes'),

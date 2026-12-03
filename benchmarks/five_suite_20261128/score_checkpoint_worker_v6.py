@@ -31,6 +31,7 @@ def main():
     parser.add_argument('--project', type=Path, required=True)
     parser.add_argument('--auth-file', type=Path, required=True)
     parser.add_argument('--workers', type=int, default=1)
+    parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     if args.auth_file.stat().st_mode & 0o077:
         raise ValueError('Native grading credentials must be owner-only')
@@ -88,7 +89,8 @@ def main():
             return raw, {**metadata, 'completed_reply_reused': False}
 
     api_probe.native_call = cached_call
-    output = base / 'runs/paper_checkpoint_scores_v3'
+    output = args.out.resolve()
+    if not output.is_relative_to((base/'runs').resolve()):raise ValueError('Scoring output must remain in campaign runs')
     recovery = output / 'worker_v6_recovery'
     recovered = []
     blocked = []

@@ -33,6 +33,8 @@ def current_models(base):
     names=[]
     for folder in sorted((base/'runs/editval200_v1').iterdir()):
         if not folder.is_dir():continue
+        final=read(folder/'verified_final_evaluation.json')
+        if final.get('final_comparison_ready') is True and final.get('completed')==200:continue
         source=read(folder/'checkpoint_source.json')
         checkpoint=Path(source.get('checkpoint',''))
         marker=read(checkpoint/'checkpoint_complete.json')

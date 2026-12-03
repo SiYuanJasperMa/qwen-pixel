@@ -33,6 +33,17 @@ def strict(score):
     return all(judge[k]>=4 for k in FIELDS) and judge['target_extent_complete'] is True
 
 
+def checkpoint_score_folder(base,name):
+    pointer=read(Path(base)/'runs/current_full_sft27_training.json')
+    configured=pointer.get('scorer_output')
+    if configured:
+        folder=Path(configured)/'editval'/name
+        if folder.exists():
+            if not folder.resolve().is_relative_to((Path(base)/'runs').resolve()):raise ValueError('Scoring path leaves campaign')
+            return folder
+    return Path(base)/'runs/paper_checkpoint_scores_v3/editval'/name
+
+
 def classifier(base):
     folder=base/'training_code/16fdcf0699da26da8fcab7ef747a7ba5e29e41e4/benchmarks/five_suite_20261128'
     sys.path.insert(0,str(folder));sys.path.insert(0,str(folder.parents[1]/'scripts'))
@@ -111,7 +122,7 @@ def verify(project,folder,method,reference_names):
                 and gradient.get('reference_unchanged') is True):
             raise ValueError('RL checkpoint lacks a genuine full update/reference canary')
     classify=classifier(base);outcomes=[];hashes=[];pending=[];passed={}
-    score_root=base/'runs/paper_checkpoint_scores_v3/editval'/folder.name
+    score_root=checkpoint_score_folder(base,folder.name)
     if {p.name for p in (folder/'cases').iterdir() if p.is_dir()}!=set(ids):raise ValueError('Generation case inventory mismatch')
     for task in tasks:
         if sha(task['image'])!=task['source_sha256']:raise ValueError('Source image bytes changed')
@@ -149,7 +160,7 @@ def verify(project,folder,method,reference_names):
     if complete:
         for name in reference_names:
             other=base/'runs/editval200_v1'/name
-            scores=base/'runs'/('paper_checkpoint_scores_v3' if name.startswith(('SFT-','RL-')) else 'paper_scores_v3')/'editval'/name
+            scores=checkpoint_score_folder(base,name) if name.startswith(('SFT-','RL-')) else base/'runs/paper_scores_v3/editval'/name
             truth={};missing=[]
             for task in tasks:
                 verdict,_=saved_outcome(task,other,read(scores/(task['id']+'.json')),classify,project,False)

@@ -9,7 +9,7 @@ import time
 
 CODE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(CODE/'benchmarks/five_suite_20261128'))
-from verify_pixel_checkpoint_eval import verify
+from verify_pixel_checkpoint_eval import verify,checkpoint_score_folder
 from score_current_checkpoints import current_models
 
 
@@ -36,7 +36,7 @@ def main():
                     or read(folder/'generation_exit.json').get('exit_code')!=0):continue
             final=folder/'verified_final_evaluation.json'
             if final.exists():continue
-            score_folder=base/'runs/paper_checkpoint_scores_v3/editval'/name
+            score_folder=checkpoint_score_folder(base,name)
             files=sorted(score_folder.glob('*.json'))
             if len(files)!=200:continue
             digest=hashlib.sha256(b''.join(p.read_bytes() for p in files)).hexdigest()

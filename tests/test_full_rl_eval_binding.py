@@ -44,6 +44,14 @@ def test_mismatched_source_update_is_not_selected(tmp_path):
     assert current_models(tmp_path)==[]
 
 
+def test_verified_complete_models_are_not_scored_again(tmp_path):
+    write(tmp_path/'runs/current_full_sft27_training.json',{'run_name':'current_sft'})
+    write(tmp_path/'runs/FULL_RL27_PHASE_PLAN_20261203.json',{'run_name':'current_rl'})
+    folder=make_source(tmp_path,'SFT-current','current_sft','full_parameter_sft',3773)
+    write(folder/'verified_final_evaluation.json',{'final_comparison_ready':True,'completed':200})
+    assert current_models(tmp_path)==[]
+
+
 def test_incomplete_or_adapter_checkpoint_never_enters_rl_generation(tmp_path):
     path=ROOT/'rl/watch_full_rl_vllm.py'
     spec=importlib.util.spec_from_file_location('rl_watch',path)
