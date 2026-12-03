@@ -89,6 +89,8 @@ def load_fsdp(path,rank,device,trainable):
     else:
         with torch.device('meta'):
             native=AutoModelForImageTextToText.from_config(config,dtype=dtype,attn_implementation='sdpa')
+        from full_grpo_math import materialize_meta_on_cpu
+        native=materialize_meta_on_cpu(native)
     native.requires_grad_(trainable)
     native.config.use_cache=False
     if any('lora' in name for name,_ in native.named_parameters()):raise ValueError('Adapters are not full-parameter RL')

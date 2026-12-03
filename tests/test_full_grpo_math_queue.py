@@ -89,3 +89,20 @@ def test_weight_updates_clear_both_language_and_visual_caches():
         def reset_mm_cache(self):self.calls.append('multimodal')
     engine=Engine();worker.clear_updated_weight_caches(engine)
     assert engine.calls==['prefix','multimodal']
+
+
+def test_meta_materialization_preserves_aliases_and_existing_cpu_values():
+    with torch.device('meta'):
+        model=torch.nn.Module()
+        model.a=torch.nn.Linear(3,4,bias=False)
+        model.b=torch.nn.Linear(3,4,bias=False)
+        model.b.weight=model.a.weight
+        model.register_buffer('freq',torch.empty(2))
+    model.fixed=torch.nn.Parameter(torch.tensor([2.]),requires_grad=False)
+    before=sum(p.numel() for p in model.parameters())
+    math.materialize_meta_on_cpu(model)
+    assert all(p.device.type=='cpu' and not p.is_meta for p in model.parameters())
+    assert all(not b.is_meta for b in model.buffers())
+    assert model.a.weight is model.b.weight
+    assert sum(p.numel() for p in model.parameters())==before
+    assert model.fixed.item()==2. and model.fixed.requires_grad is False

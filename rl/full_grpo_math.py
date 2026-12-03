@@ -4,6 +4,32 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
 
+def materialize_meta_on_cpu(model):
+    """Use uninitialized CPU storage before FSDP wraps nested modules.
+
+    FSDP checks devices before its meta initializer. Once an inner wrapper has
+    materialized CUDA tensors, an outer CUDA/meta mixture is rejected. CPU/CUDA
+    is supported with device_id; rank-zero state broadcast fills these tensors.
+    Preserve parameter aliases and avoid full FP32 allocation on each GPU.
+    """
+    replacements = {}
+    for module in model.modules():
+        for name, param in list(module._parameters.items()):
+            if param is not None and param.is_meta:
+                if id(param) not in replacements:
+                    replacements[id(param)] = torch.nn.Parameter(
+                        torch.empty_like(param, device='cpu'), requires_grad=param.requires_grad)
+                module._parameters[name] = replacements[id(param)]
+        for name, buffer in list(module._buffers.items()):
+            if buffer is not None and buffer.is_meta:
+                if id(buffer) not in replacements:
+                    replacements[id(buffer)] = torch.empty_like(buffer, device='cpu')
+                module._buffers[name] = replacements[id(buffer)]
+    if any(t.is_meta for t in list(model.parameters()) + list(model.buffers())):
+        raise ValueError('Registered meta tensors remain before FSDP wrapping')
+    return model
+
+
 class TokenLogprobHead(torch.nn.Module):
     def __init__(self, head, chunk_size=128):
         super().__init__()
