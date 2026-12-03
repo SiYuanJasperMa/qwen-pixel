@@ -1,0 +1,40 @@
+import importlib.util
+import json
+from pathlib import Path
+
+ROOT=Path(__file__).resolve().parents[1]
+spec=importlib.util.spec_from_file_location('rl_dashboard',ROOT/'scripts/full_rl_dashboard.py')
+dashboard=importlib.util.module_from_spec(spec);spec.loader.exec_module(dashboard)
+
+
+def write(path,value):
+    path.parent.mkdir(parents=True,exist_ok=True);path.write_text(json.dumps(value))
+
+
+def test_no_run_is_not_fabricated_as_started(tmp_path):
+    value=dashboard.collect(tmp_path)
+    assert value['started'] is False and value['observed_optimizer_updates']==0
+    assert value['phase']=='waiting_sft2_evaluation'
+
+
+def test_attempted_optimizer_step_without_canary_is_distinct(tmp_path):
+    folder=tmp_path/'runs/full_rl27_native_fsdp8_v1/train'
+    write(folder/'optimizer_events/first.json',{'optimizer_updates':1,'optimizer_step_applied':True})
+    value=dashboard.collect(tmp_path)
+    assert value['observed_optimizer_updates']==1 and value['started'] is False
+    assert value['phase']=='canary_unverified'
+
+
+def test_full_canary_and_eight_real_ready_identities_are_required(tmp_path):
+    folder=tmp_path/'runs/full_rl27_native_fsdp8_v1/train'
+    write(folder/'state.json',{'optimizer_updates':1})
+    write(tmp_path/'runs/full_rl27_native_fsdp8_v1.json',{'status':'running'})
+    write(folder/'gradient_check.json',{'nonzero_update':True,'includes_vision':True,
+        'reference_unchanged':True,'all_parameters_trainable':True,'trainable_parameters':27356728560})
+    identity={'method':'full_parameter_grpo','all_parameters_trainable':True,
+        'initialized_from_adapter':False,'trainable_parameters':27356728560,'world_size':8}
+    for rank in range(8):write(folder/f'model_ready_rank{rank}.json',identity)
+    value=dashboard.collect(tmp_path)
+    assert value['started'] is True and value['phase']=='training'
+    write(folder/'model_ready_rank0.json',{})
+    assert dashboard.collect(tmp_path)['started'] is False

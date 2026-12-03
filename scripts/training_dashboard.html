@@ -47,6 +47,18 @@ render = function(){
   $('rl-updates').textContent='尚未启动 · 等待两轮完整验证';
   $('rl').querySelectorAll('article p')[0].textContent='用户已授权两轮验证后启动全参数 27B RL。先做 16 个训练任务 × 8 个 rollout 的奖励方差诊断，再验证视觉与语言参数的真实梯度和更新。';
   $('rl').querySelectorAll('article p')[1].textContent='初始计划 100 次有效 GRPO 更新，group 8；在 0 / 25 / 50 / 100 次更新验证。缺评分或组内无方差不计有效更新。旧 LoRA RL 保留为历史。';
+  const rl=c.full_rl27||{};
+  if(rl.started){
+    $('rl-updates').textContent=fmt(rl.observed_optimizer_updates)+' / 100 次实际更新 · '+(rl.phase==='training'?'训练中':rl.phase==='updates_complete'?'更新完成，验证另计':rl.phase==='failed'?'进程已失败':'进程状态待核查');
+    $('rl').querySelectorAll('article p')[0].textContent='全参数27B · '+fmt(rl.loaded_ranks)+'/8 ranks · 视觉/语言更新 canary 已验证 · 冻结参考'+(rl.reference_frozen_verified?'已验证':'待核验')+'；跳过 '+fmt(rl.skipped_groups)+' 个组。';
+  }else if(rl.observed_optimizer_updates){
+    $('rl-updates').textContent='观察到 '+fmt(rl.observed_optimizer_updates)+' 次 optimizer step，全参数 canary 未验证';
+  }else if(rl.phase==='failed'){
+    $('rl-updates').textContent='RL 进程已失败，全参数更新尚未验证';
+  }else if(rl.runtime_code_commit){
+    $('rl').querySelectorAll('article p')[0].textContent+=' 运行代码已准备；真实加载、权重同步和更新 canary 未完成。';
+  }
+  if(rl.evaluations?.length)$('rl').querySelectorAll('article p')[1].textContent+=' checkpoint验证：'+rl.evaluations.map(r=>'update '+fmt(r.optimizer_updates)+'，生成 '+fmt(r.generated)+' / 200，完整判定 '+(r.completed==null?'待核验':fmt(r.completed))+' / 200，通过率 '+rate(r.overall_pass_rate)).join('；')+'。';
 };
 render();
 </script></body></html>
