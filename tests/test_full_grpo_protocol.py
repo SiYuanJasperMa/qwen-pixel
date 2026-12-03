@@ -1,0 +1,89 @@
+import importlib.util
+import math
+from pathlib import Path
+import pytest
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def load(name, path):
+    spec=importlib.util.spec_from_file_location(name,path)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module
+
+
+protocol=load('grpo_protocol',ROOT/'rl/full_grpo_protocol.py')
+prepare=load('grpo_tasks',ROOT/'rl/prepare_full_grpo_tasks.py')
+
+
+def judge(**changes):
+    result={k:5 for k in protocol.DIMENSIONS}
+    result.update(target_extent_complete=True, **changes)
+    return result
+
+
+def test_unknown_execution_and_judge_stay_pending():
+    assert protocol.outcome_reward({'status':'unknown'})['reward'] is None
+    assert protocol.outcome_reward({'status':'passed','output':'image.png'})['reward'] is None
+    assert protocol.outcome_reward({'status':'failed'})['reward'] is None
+    assert protocol.outcome_reward({'status':'passed','output':None},judge())['reward'] is None
+    assert protocol.outcome_reward({'status':'failed'},confirmed_failure=True)['reward']==0
+
+
+def test_raw_pass_with_quality_three_is_not_strict_success():
+    raw=judge(visual_quality=3, **{'pass':True})
+    value=protocol.outcome_reward({'status':'passed','output':'image.png'},raw)
+    assert value['strict_pass'] is False
+    assert 0 < value['reward'] < 1
+    assert raw['pass'] is True and raw['visual_quality']==3
+
+
+def test_instruction_gate_and_noop_prevent_easy_quality_reward():
+    execution={'status':'passed','output':'image.png'}
+    assert protocol.outcome_reward(execution,judge(instruction_adherence=1))['reward']==0
+    assert protocol.outcome_reward(execution,judge(),no_op=True)['reward']==0
+    assert protocol.outcome_reward(execution,judge())['reward']==1
+
+
+@pytest.mark.parametrize('value',[None,True,math.nan,6,0])
+def test_invalid_dimension_is_pending(value):
+    result=protocol.outcome_reward({'status':'passed','output':'image.png'},judge(visual_quality=value))
+    assert result['reward'] is None
+
+
+def test_group_with_pending_or_equal_rewards_has_no_update():
+    assert not protocol.group_statistics([{'reward':0}]*8)['eligible']
+    stats=protocol.group_statistics([{'reward':0}]*7+[{'reward':None}])
+    assert stats['reason']=='pending_outcomes' and stats['reward_std'] is None
+    stats=protocol.group_statistics([{'reward':v/7} for v in range(8)])
+    assert stats['eligible'] and abs(sum(stats['advantages']))<1e-10
+
+
+def test_probability_contract_rejects_stale_policy_and_wrong_temperature():
+    task={'id':'t','source_sha256':'a'*64}
+    r={'task_id':'t','source_sha256':'a'*64,'policy_version':0,
+       'prompt_token_ids':[1,2],'sampling':dict(protocol.SAMPLING),
+       'token_ids':[3,4],'sampled_logprobs':[-.5,-1.]}
+    assert protocol.validate_rollout_identity(r,task,0,[1,2])==2
+    with pytest.raises(ValueError): protocol.validate_rollout_identity(r,task,1,[1,2])
+    r['sampling']['temperature']=1
+    with pytest.raises(ValueError): protocol.validate_rollout_identity(r,task,0,[1,2])
+
+
+def test_only_training_rft_prompts_export_without_answers():
+    r={'id':'t','image':'source.png','answer':'secret teacher answer','target':'target.png',
+       'meta':{'split':'train','mode':'rft','final_qualified':True,'dataset':'source',
+               'original_instruction':'edit','source_rgb_sha256':'a'*64,
+               'source_sha256':'b'*64,'task_id':'t'}}
+    task=prepare.task_from_row(r)
+    assert 'answer' not in task and 'target' not in task
+    r['meta']['mode']='ti'; assert prepare.task_from_row(r) is None
+    r['meta']['mode']='rft'; r['meta']['split']='validation'
+    assert prepare.task_from_row(r) is None
+
+
+def test_diagnostic_is_balanced_unique_source_and_deterministic():
+    tasks=[{'id':str(i),'dataset':'a' if i%2 else 'b','source_rgb_sha256':str(i)} for i in range(40)]
+    a=prepare.balanced_diagnostic(tasks);b=prepare.balanced_diagnostic(list(reversed(tasks)))
+    assert a==b and len(a)==16 and len({t['source_rgb_sha256'] for t in a})==16
+    assert sum(t['dataset']=='a' for t in a)==8
