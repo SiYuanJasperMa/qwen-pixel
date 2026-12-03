@@ -3,8 +3,10 @@ from __future__ import annotations
 import datetime as dt
 import html
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,6 +28,48 @@ def lines(path):
         except json.JSONDecodeError:
             continue
     return result
+
+
+def checkpoint_verdict_counts(tasks, folder, grades, classify):
+    """Count frozen execution verdicts; raw scorer labels do not close cases."""
+    scores = {row['case_id']: row for row in grades}
+    counts = {status: 0 for status in ['judged', 'method_failure', 'execution_budget_failure',
+              'generation_pending', 'score_pending', 'service_pending', 'execution_pending']}
+    passed = 0
+    fields = ['instruction_adherence', 'preservation', 'visual_quality', 'target_extent_score']
+    for task in tasks:
+        case = folder / 'cases' / task['id']
+        score = scores.get(task['id'], {})
+        verdict = classify(task, read(case / 'result.json'), score, case)
+        status = verdict['status']
+        if status == 'judged':
+            judge = score.get('judge', {})
+            if (not all(type(judge.get(k)) in (int, float) and 1 <= judge[k] <= 5 for k in fields)
+                    or type(judge.get('target_extent_complete')) is not bool):
+                status = 'score_pending'
+            else:
+                passed += all(judge[k] >= 4 for k in fields) and judge['target_extent_complete'] is True
+        counts[status] += 1
+    completed = counts['judged'] + counts['method_failure'] + counts['execution_budget_failure']
+    return {'completed': completed, 'judged': counts['judged'],
+            'method_failures': counts['method_failure'],
+            'execution_budget_failures': counts['execution_budget_failure'], 'image_pass': passed,
+            'pending': {key: value for key, value in counts.items() if key.endswith('_pending')},
+            'verdicts_complete': completed == len(tasks),
+            'overall_pass_rate': None, 'final_comparison_ready': False}
+
+
+def frozen_checkpoint_classifier(base, commit):
+    folder = base / 'training_code' / commit / 'benchmarks/five_suite_20261128'
+    path = folder / 'reconcile_editval_scores.py'
+    name = 'dashboard_frozen_verdicts_' + commit
+    if name not in sys.modules:
+        sys.path.insert(0, str(folder))
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name].classify
 
 
 def public_lifecycle(value):
@@ -363,6 +407,7 @@ def collect():
     core['vllm_evaluations'] = []
     validation_file = base/'inputs/editval200_v1/tasks.jsonl'
     validation_sha = hashlib.sha256(validation_file.read_bytes()).hexdigest() if validation_file.exists() else None
+    validation_tasks = lines(validation_file)
     for folder in sorted((base/'runs/editval200_v1').glob('SFT-*-vllm*')):
         identity = read(folder/'eval_run.json'); generation = read(folder/'generation_summary.json')
         source = read(folder/'checkpoint_source.json')
@@ -391,22 +436,11 @@ def collect():
             if (any(row.get('case_id') not in case_ids or row.get('model')!=folder.name for row in rows)
                     or len(rows)!=len({row['case_id'] for row in rows})):
                 continue
-            judged = failures = budget_failures = passed = 0
-            for row in rows:
-                if row.get('status')=='judged':
-                    judge = row.get('judge', {})
-                    fields = ['instruction_adherence','preservation','visual_quality','target_extent_score']
-                    if (not all(type(judge.get(k)) in (int,float) and 1<=judge[k]<=5 for k in fields)
-                            or type(judge.get('target_extent_complete')) is not bool):
-                        continue
-                    judged += 1
-                    passed += all(judge[k]>=4 for k in fields) and judge['target_extent_complete'] is True
-                failures += row.get('status')=='method_failure'
-                budget_failures += row.get('status')=='execution_budget_failure'
-            completed = judged+failures+budget_failures
-            live = {'name':folder.name,'scheduled':200,'completed':completed,'judged':judged,
-                'method_failures':failures,'execution_budget_failures':budget_failures,'image_pass':passed,
-                'overall_pass_rate':passed/200 if completed==200 else None,'final_comparison_ready':completed==200,
+            if {task['id'] for task in validation_tasks} != set(case_ids):
+                continue
+            classify = frozen_checkpoint_classifier(base, full_pointer['commit_sha'])
+            counts = checkpoint_verdict_counts(validation_tasks, folder, rows, classify)
+            live = {'name':folder.name,'scheduled':200, **counts,
                 'tasks_sha256':validation_sha, **{k:source.get(k) for k in
                 ['step','dataset_passes','training_rows','training_data_sha256']}}
             core['checkpoint_quality'] = [row for row in core['checkpoint_quality'] if row.get('name')!=folder.name]
