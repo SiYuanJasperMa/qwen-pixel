@@ -18,7 +18,7 @@ CODE=Path(__file__).resolve().parents[1]
 for directory in [CODE,CODE/'rl',CODE/'scripts',CODE/'pixel',CODE/'benchmarks/five_suite_20261128']:
     sys.path.insert(0,str(directory))
 from full_grpo_queue import QueueClient,write
-from full_grpo_protocol import VERSION,SAMPLING,REWARD_WEIGHTS,group_statistics,validate_rollout_identity
+from full_grpo_protocol import VERSION,SAMPLING,REWARD_WEIGHTS,group_statistics,validate_rollout_identity,reward_telemetry
 from full_grpo_runtime import configure
 
 
@@ -42,15 +42,24 @@ def activation_gate(args):
     runs=args.project/'benchmarks/five_suite_20261128/runs'
     source_gate=selected_source_gate(args.project,args.model,args.sft_evaluation)
     diagnostic=read(args.diagnostic/'summary.json');ready=read(args.diagnostic/'model_ready.json')
-    done=read(args.diagnostic/'worker_exit.json');phase=read(runs/'FULL_RL27_PHASE_PLAN_20261203.json')
-    if not (diagnostic.get('groups_complete')==16 and diagnostic.get('groups_scheduled')==16
+    phase=read(runs/'FULL_RL27_PHASE_PLAN_20261203.json')
+    if (args.diagnostic/'activation_receipt.json').exists():
+        from full_grpo_activation import verify_bounded_diagnostic_handoff
+        diagnostic_gate=verify_bounded_diagnostic_handoff(args.project,args.diagnostic)
+    else:
+        done=read(args.diagnostic/'worker_exit.json')
+        if diagnostic.get('groups_complete')!=16 or done.get('exit_code')!=0:
+            raise ValueError('Complete or bounded diagnostic evidence is missing')
+        diagnostic_gate={'kind':'complete_diagnostic','groups_complete':16}
+    if not (diagnostic.get('groups_scheduled')==16
             and diagnostic.get('groups_with_nonzero_variance',0)>0
-            and diagnostic.get('optimizer_updates')==0 and done.get('exit_code')==0
+            and diagnostic.get('optimizer_updates')==0
             and ready.get('model')==str(args.model) and ready.get('reward_weights')==REWARD_WEIGHTS
             and ready.get('training_tasks_sha256')==phase['diagnostic_tasks_sha256']
             and sha(args.tasks)==phase['training_tasks_sha256']):
         raise ValueError('Training-only reward diagnostic is incomplete or mismatched')
     return {**source_gate,
+            'diagnostic_gate':diagnostic_gate,
             'diagnostic_pending_groups_excluded':diagnostic.get('pending_groups'),
             'diagnostic_summary_sha256':sha(args.diagnostic/'summary.json'),
             'tasks_sha256':sha(args.tasks),'model_identity_sha256':sha(args.model/'training_identity.json')}
@@ -258,7 +267,12 @@ def main():
         bundle=client.call('sample_group',{'task':task,'group':group,'policy_version':updates}) if rank==0 else None
         values=[bundle];dist.broadcast_object_list(values,src=0,group=io_group);bundle=values[0]
         stats=group_statistics([s['outcome'] for s in bundle['samples']])
-        record={'group':group,'task_id':task['id'],'optimizer_updates':updates,**stats,'updated':False}
+        record={'group':group,'task_id':task['id'],'optimizer_updates':updates,**stats,
+                **reward_telemetry([s['outcome'] for s in bundle['samples']]),
+                'updated':False,'recorded_at':time.time()}
+        if rank==0:
+            write(a.out/'reward_events'/f'group{group:06d}.json',
+                  {**record,'policy_version':updates,'evidence_kind':'sampled_training_rewards'})
         if stats['eligible']:
             sample=bundle['samples'][rank];rollout=sample['rollout']
             error=None

@@ -29,8 +29,14 @@ def collect(base):
     diagnostic_life=read(runs/plan.get('reward_diagnostic_lifecycle','full_rl27_diagnostic_sft1_v1.json'))
     diagnostic_dir=runs/'full_rl27_diagnostic_sft1_v1'
     diagnostic_summary=read(diagnostic_dir/'summary.json')
+    diagnostic_handoff=read(diagnostic_dir/'activation_receipt.json')
+    handoff=(diagnostic_handoff.get('status')=='stopped_after_sufficient_reward_groups'
+             and diagnostic_handoff.get('all_diagnostic_processes_stopped') is True
+             and diagnostic_life.get('exit_code')==diagnostic_handoff.get('raw_worker_exit_code')==-15)
     if not observed and not ready and lifecycle.get('status')!='failed':
         if diagnostic_life.get('status')=='running':phase='reward_diagnostic'
+        elif handoff:
+            if lifecycle.get('status')!='running':phase='reward_handoff_ready'
         elif diagnostic_life.get('status')=='failed':phase='reward_diagnostic_failed'
     diagnostic={'status':diagnostic_life.get('status'),
         'model_loaded':bool(read(diagnostic_dir/'model_ready.json')),
@@ -44,6 +50,8 @@ def collect(base):
     if path.exists():
         text=path.read_text();lines=text.splitlines() if text.endswith('\n') else text.splitlines()[:-1]
         metrics=[json.loads(l) for l in lines if l.strip()]
+    rewards=[read(p) for p in sorted((folder/'reward_events').glob('*.json'))]
+    complete_rewards=[r for r in rewards if r.get('reward_mean') is not None]
     evaluations=[]
     for directory in sorted((runs/'editval200_v1').glob('RL-*')):
         source=read(directory/'checkpoint_source.json')
@@ -59,6 +67,9 @@ def collect(base):
             'overall_pass_rate':final.get('overall_pass_rate') if final.get('final_comparison_ready') else None,
             'final_comparison_ready':final.get('final_comparison_ready') is True})
     return {'run_name':name,'method':'full_parameter_grpo','phase':phase,'planned_updates':100,
+        'training_job':plan.get('training_job','311e73228b27bad7'),
+        'monitor_reward_only':plan.get('monitor_reward_only') is True,
+        'evaluation_enabled':plan.get('evaluation_enabled') is True,
         'runtime_code_commit':plan.get('runtime_code_commit'),'diagnostic':diagnostic,'source_step':plan.get('source_step'),
         'observed_optimizer_updates':observed,'verified_full_update_canary':verified,'started':verified,
         'loaded_ranks':len(ready),'reference_frozen_verified':gradient.get('reference_unchanged') is True,
@@ -67,4 +78,16 @@ def collect(base):
             'clipped_token_fraction','grad_norm','updated']} if metrics else {},
         'skipped_groups':sum(m.get('updated') is False for m in metrics),
         'reward_curve':[[m['optimizer_updates'],m['reward_mean']] for m in metrics if m.get('updated') and m.get('reward_mean') is not None],
+        'sampled_reward_groups':len(rewards),'complete_reward_groups':len(complete_rewards),
+        'pending_reward_groups':sum(r.get('pending_samples',0)>0 for r in rewards),
+        'latest_reward':{k:complete_rewards[-1].get(k) for k in
+            ['group','policy_version','reward_mean','reward_std','mean_format_reward',
+             'mean_execution_reward','mean_effect_reward','mean_strict_success_reward',
+             'format_passes','valid_output_count','strict_successes','recorded_at']} if complete_rewards else {},
+        'rollout_reward_curve':[[r['group']+1,r['reward_mean']] for r in complete_rewards],
+        'reward_component_curves':{key:[[r['group']+1,r[key]] for r in complete_rewards if r.get(key) is not None]
+            for key in ['mean_format_reward','mean_execution_reward','mean_effect_reward','mean_strict_success_reward']},
+        'diagnostic_reward_curve':[[g['group']+1,g['reward_mean']] for g in diagnostic_summary.get('groups',[])
+            if g.get('reward_mean') is not None],
+        'diagnostic_handoff':handoff,
         'evaluations':evaluations,'lifecycle':{k:lifecycle[k] for k in ['status','exit_code','started_at','ended_at'] if k in lifecycle}}

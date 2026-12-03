@@ -102,6 +102,22 @@ def group_statistics(outcomes, group_size=8, epsilon=1e-4):
             'advantages': [(v-mean)/(std+epsilon) for v in rewards] if std >= 1e-6 else None}
 
 
+def reward_telemetry(outcomes):
+    """Report known counts and complete component means without filling unknowns."""
+    if len(outcomes) != 8:
+        raise ValueError('Reward telemetry requires the complete sampled group')
+    components = [o['components'] for o in outcomes]
+    result = {'sampled_candidates': 8,
+              'pending_samples': sum(o.get('reward') is None for o in outcomes),
+              'format_passes': sum(c.get('format_pass') is True for c in components),
+              'valid_output_count': sum(c.get('execution_reward') == .05 for c in components),
+              'strict_successes': sum(o.get('strict_pass') is True for o in outcomes)}
+    for name in ['format_reward', 'execution_reward', 'effect_reward', 'strict_success_reward']:
+        values = [c.get(name) for c in components]
+        result['mean_' + name] = sum(values) / 8 if all(v is not None for v in values) else None
+    return result
+
+
 def validate_rollout_identity(rollout, task, policy_version, prompt_ids, sampling=SAMPLING):
     if (rollout.get('task_id') != task['id']
             or rollout.get('source_sha256') != task['source_sha256']

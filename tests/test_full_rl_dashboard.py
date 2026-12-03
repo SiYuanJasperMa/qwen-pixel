@@ -55,3 +55,14 @@ def test_submitted_trainer_waiting_diagnostic_is_not_model_loading(tmp_path):
     value=dashboard.collect(tmp_path)
     assert value['phase']=='reward_diagnostic'
     assert value['loaded_ranks']==0 and value['started'] is False
+
+
+def test_bounded_handoff_does_not_label_loading_actor_as_failed(tmp_path):
+    runs=tmp_path/'runs';runs.mkdir()
+    (runs/'full_rl27_native_fsdp8_v1.json').write_text(json.dumps({'status':'running'}))
+    (runs/'full_rl27_diagnostic_sft1_v1.json').write_text(json.dumps({'status':'failed','exit_code':-15}))
+    d=runs/'full_rl27_diagnostic_sft1_v1';d.mkdir()
+    (d/'activation_receipt.json').write_text(json.dumps({'status':'stopped_after_sufficient_reward_groups',
+        'all_diagnostic_processes_stopped':True,'raw_worker_exit_code':-15}))
+    value=dashboard.collect(tmp_path)
+    assert value['phase']=='loading' and value['started'] is False

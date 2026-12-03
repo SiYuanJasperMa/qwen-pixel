@@ -46,10 +46,14 @@ def validate_checkpoint(folder,update,source_model):
 def main():
     p=argparse.ArgumentParser();p.add_argument('--manifest',type=Path,required=True);a=p.parse_args()
     m=read(a.manifest);project=Path(m['project']);base=project/'benchmarks/five_suite_20261128'
+    if read(project/'TRAINING_POLICY.json').get('rl_eval_enabled') is False:
+        raise ValueError('RL checkpoint evaluation is disabled by the current user instruction')
     training=Path(m['train_output']);state=Path(m['state']);completed={}
     if state.exists():raise ValueError('Existing watcher history must be inspected; no blind restart')
     deadline=time.monotonic()+7*86400
     while time.monotonic()<deadline:
+        if read(project/'TRAINING_POLICY.json').get('rl_eval_enabled') is False:
+            return
         if read(project/'TRAINING_POLICY.json').get('rl_requested') is not True:raise ValueError('RL authorization withdrawn')
         for update in (25,50,100):
             if str(update) in completed:continue

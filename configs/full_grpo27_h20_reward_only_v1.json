@@ -1,0 +1,72 @@
+{
+  "status": "authorized_reward_only",
+  "run_name": "full_rl27_native_fsdp8_v1",
+  "model_source": "verified full checkpoint-2515; new optimizer; no adapter",
+  "activation_requirements": [
+    "verified actual immediate SFT stop and complete full SFT1 model",
+    "bounded observed source-only reward canary; complete nonzero groups available; unknown groups excluded",
+    "real eight-rank policy/reference loading, probability parity and vision/language update canary"
+  ],
+  "training_job": {
+    "control_plane": "cn",
+    "sid": "311e73228b27bad7",
+    "gpu_count": 8,
+    "gpu_model": "NVIDIA_H20"
+  },
+  "rollout_job": {
+    "control_plane": "cn",
+    "sid": "dc6a46f00324a6f4",
+    "gpus": [
+      0,
+      1
+    ],
+    "tensor_parallel": 2
+  },
+  "planned_effective_updates": 100,
+  "max_rollout_groups": 1000,
+  "group_size": 8,
+  "temperature": 0.8,
+  "top_p": 1.0,
+  "top_k": -1,
+  "max_new_tokens": 6144,
+  "max_context_tokens": 16384,
+  "image_max_pixels": 262144,
+  "lr": 1e-06,
+  "beta": 0.01,
+  "judge_workers": 1,
+  "judge_api_concurrency": 1,
+  "ppo_clip": 0.2,
+  "grad_clip": 1.0,
+  "reward": {
+    "format": 0.05,
+    "execution": 0.05,
+    "continuous_effect": 0.55,
+    "strict_success": 0.35,
+    "no_op_penalty": 0.1
+  },
+  "reference": "frozen selected SFT1 BF16 full model, FSDP CPU offload; exact shard digests checked",
+  "policy": "FP32 master and new AdamW, BF16 compute, all vision/language parameters",
+  "synchronization": "official vLLM NCCL trainer API, full BF16 tensor stream from memory each effective update",
+  "rollout_gpu_memory_utilization": 0.8,
+  "rollout_tensor_parallel_candidates": [
+    1,
+    2,
+    4
+  ],
+  "rollout_parallel_selection": "choose only after actual free-memory and model/sync canaries; frozen validation remains its original recipe",
+  "rollout_weight_update_cache_reset": [
+    "prefix",
+    "multimodal"
+  ],
+  "saved_full_model_updates": [
+    25,
+    50,
+    100
+  ],
+  "evaluation_updates": [],
+  "evaluation_zero": "historical verified SFT1 result retained; no new evaluation calls",
+  "rendezvous": "use current training Pod host; assigned TCP port must be verified unused before launch",
+  "notes": "CPU tests and architecture import are preparation evidence; they do not establish real full-model GPU loading, NCCL transfer, or RL improvement.",
+  "evaluation_enabled": false,
+  "monitor_reward_only": true
+}

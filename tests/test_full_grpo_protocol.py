@@ -129,3 +129,13 @@ def test_diagnostic_is_balanced_unique_source_and_deterministic():
     a=prepare.balanced_diagnostic(tasks);b=prepare.balanced_diagnostic(list(reversed(tasks)))
     assert a==b and len(a)==16 and len({t['source_rgb_sha256'] for t in a})==16
     assert sum(t['dataset']=='a' for t in a)==8
+
+
+def test_reward_telemetry_does_not_replace_unknown_component_means_with_zero():
+    failure=protocol.outcome_reward({'status':'failed'},format_pass=True,confirmed_failure=True)
+    unknown=protocol.outcome_reward({'status':'unknown'},format_pass=True)
+    value=protocol.reward_telemetry([failure]*7+[unknown])
+    assert value['pending_samples']==1
+    assert value['mean_format_reward']==pytest.approx(.05)
+    assert value['mean_execution_reward'] is None and value['mean_effect_reward'] is None
+    assert value['valid_output_count']==0

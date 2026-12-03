@@ -13,6 +13,44 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def verify_bounded_diagnostic_handoff(project, diagnostic):
+    diagnostic = Path(diagnostic)
+    receipt = read(diagnostic / 'activation_receipt.json')
+    summary = read(diagnostic / 'summary.json')
+    lifecycle_path = diagnostic.with_suffix('.json')
+    lifecycle = read(lifecycle_path)
+    count = summary.get('groups_complete')
+    if not (receipt.get('status') == 'stopped_after_sufficient_reward_groups'
+            and receipt.get('original_schedule_completed') is False
+            and type(count) is int and 6 <= count < 16
+            and summary.get('groups_scheduled') == 16
+            and summary.get('optimizer_updates') == 0
+            and summary.get('groups_with_nonzero_variance', 0) > 0
+            and receipt.get('groups_complete') == count
+            and receipt.get('usable_groups') == summary['groups_with_nonzero_variance']
+            and receipt.get('pending_groups_excluded') == summary.get('pending_groups')
+            and receipt.get('all_diagnostic_processes_stopped') is True
+            and lifecycle.get('status') == 'failed'
+            and lifecycle.get('exit_code') == receipt.get('raw_worker_exit_code') == -15
+            and receipt.get('raw_lifecycle_sha256') == sha(lifecycle_path)
+            and receipt.get('summary_sha256') == sha(diagnostic / 'summary.json')
+            and receipt.get('model_ready_sha256') == sha(diagnostic / 'model_ready.json')):
+        raise ValueError('Bounded diagnostic handoff lacks matching direct evidence')
+    expected = {f'group-{i:02d}/group.json' for i in range(count)}
+    expected |= {f'group-{i:02d}/sample-{j:02d}/outcome.json'
+                 for i in range(count) for j in range(8)}
+    hashes = receipt.get('completed_files_sha256', {})
+    if set(hashes) != expected:
+        raise ValueError('Bounded diagnostic outcome inventory differs')
+    for name in expected:
+        if sha(diagnostic / name) != hashes[name]:
+            raise ValueError('Completed diagnostic evidence changed')
+    return {'kind': 'bounded_training_reward_handoff', 'groups_complete': count,
+            'pending_groups_excluded': summary['pending_groups'],
+            'usable_groups': summary['groups_with_nonzero_variance'],
+            'receipt_sha256': sha(diagnostic / 'activation_receipt.json')}
+
+
 def wait_for_diagnostic(project, diagnostic, timeout=21600):
     """Permit a submitted trainer to wait; never bypass completed outcome gates."""
     project, diagnostic = Path(project), Path(diagnostic)
@@ -23,6 +61,9 @@ def wait_for_diagnostic(project, diagnostic, timeout=21600):
         policy = read(project / 'TRAINING_POLICY.json')
         if policy.get('allow_rl') is not True or policy.get('rl_requested') is not True:
             raise ValueError('RL authorization withdrawn while waiting for diagnostic')
+        if (diagnostic / 'activation_receipt.json').exists():
+            verify_bounded_diagnostic_handoff(project, diagnostic)
+            return
         lifecycle_path = diagnostic.with_suffix('.json')
         if lifecycle_path.exists() and read(lifecycle_path).get('status') == 'failed':
             raise ValueError('Reward diagnostic failed; inspect its preserved log')
