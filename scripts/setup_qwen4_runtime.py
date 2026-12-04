@@ -13,6 +13,7 @@ def main():
     p.add_argument('--base-python', required=True)
     p.add_argument('--base-packages', type=Path, required=True)
     p.add_argument('--runtime', type=Path, required=True)
+    p.add_argument('--uv', required=True)
     args = p.parse_args()
     if not all(str(d.resolve()).startswith('/mnt/bn/') for d in
                [args.environment, args.runtime, args.base_packages]):
@@ -36,9 +37,10 @@ def main():
         directory.mkdir(exist_ok=True)
         env[key] = str(directory)
     env.update(PYTHONDONTWRITEBYTECODE='1', DS_BUILD_OPS='0',
-               HF_ENDPOINT='https://hf-mirror.com')
+               HF_ENDPOINT='https://hf-mirror.com',
+               UV_CACHE_DIR=str(args.runtime / 'uv_cache'))
     try:
-        subprocess.run([args.base_python, '-m', 'venv', '--without-pip', str(args.environment)],
+        subprocess.run([args.uv, 'venv', '--python', args.base_python, str(args.environment)],
                        env=env, check=True)
         py = str(args.environment / 'bin/python')
         packages = next((args.environment / 'lib').glob('python*/site-packages'))
@@ -47,7 +49,7 @@ def main():
         (packages / 'existing_runtime_readonly.pth').write_text(str(args.base_packages) + '\n')
         state['stage'] = 'installing_official_releases'
         save()
-        subprocess.run([py, '-m', 'pip', 'install', '--upgrade', '--no-cache-dir',
+        subprocess.run([args.uv, 'pip', 'install', '--python', py, '--upgrade', '--no-cache',
                         '--no-build-isolation', 'transformers==5.26.0',
                         'vllm==0.34.0', 'deepspeed==0.20.2', 'tiktoken'],
                        env=env, check=True)
