@@ -144,6 +144,19 @@ def collect(base):
         and native_buffers.get('pretrained_weights_loaded') is False
         and native_buffers.get('sft_launched') is False
         and hashlib.sha256(native_buffer_file.read_bytes()).hexdigest() == native_buffer_config.get('summary_sha256'))
+    trainer_config = plan['sft'].get('native_trainer', {})
+    trainer_file = runs / trainer_config.get('CPU_validation_output', '__missing__') / 'summary.json'
+    trainer = read(trainer_file)
+    trainer_verified = bool(trainer_file.is_file() and trainer.get('passed') is True
+        and trainer.get('code_commit') == trainer_config.get('code_commit')
+        and trainer.get('model_revision') == plan['model_revision']
+        and trainer.get('world_size') == trainer.get('rank_reports') == 8
+        and trainer.get('source_entrypoint_assembled') is True
+        and trainer.get('deferred_launch_guard_before_torch_verified') is True
+        and trainer.get('pretrained_weights_loaded') is False
+        and trainer.get('sft_launched') is False
+        and trainer.get('native_gpu_runtime_integration_verified') is False
+        and hashlib.sha256(trainer_file.read_bytes()).hexdigest() == trainer_config.get('CPU_summary_sha256'))
     return {'model_id': plan['model_id'], 'model_revision': plan['model_revision'],
         'training_job': plan['training_job'], 'gpu_count': plan['gpu_count'],
         'gpu_model': plan.get('gpu_model'),
@@ -242,6 +255,14 @@ def collect(base):
                     'all_parameters_remain_meta': native_buffers.get('all_parameters_remain_meta') if native_buffer_verified else None,
                     'full_qwen4_trainer_integrated': native_buffers.get('full_qwen4_trainer_integrated') if native_buffer_verified else None,
                     'gpu_parameter_update_verified': native_buffers.get('gpu_parameter_update_verified') if native_buffer_verified else None},
+                'native_trainer_source': {
+                    'CPU_verified': trainer_verified,
+                    'scope': 'Assembled source, synthetic CPU loss/loading and native meta structure only',
+                    'source_entrypoint_assembled': trainer.get('source_entrypoint_assembled') if trainer_verified else None,
+                    'launch_guard_verified': trainer.get('deferred_launch_guard_before_torch_verified') if trainer_verified else None,
+                    'native_gpu_runtime_integration_verified': trainer.get('native_gpu_runtime_integration_verified') if trainer_verified else None,
+                    'gpu_parameter_update_verified': trainer.get('gpu_parameter_update_verified') if trainer_verified else None,
+                    'complete_checkpoint_verified': trainer.get('complete_checkpoint_verified') if trainer_verified else None},
                 'full_parameter_update_verified': training_ready.get('all_parameters_trainable') is True
                     and gradient.get('optimizer_step_applied') is True
                     and gradient.get('vision_master_delta_l1', 0) > 0
