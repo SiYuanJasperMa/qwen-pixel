@@ -24,6 +24,18 @@ def collect(base):
     vllm_smoke = read(runs / plan.get('vllm_smoke_state', '__missing__'))
     vllm_image = read(runs / plan.get('vllm_image_state', '__missing__'))
     zero = read(runs / plan.get('zero_shot_output', 'editval200_v1/Qwen4-35B-A3B-ZeroShot') / 'generation_summary.json')
+    zero_folder = runs / plan['zero_shot_output']
+    zero_identity = read(zero_folder / 'eval_run.json')
+    zero_ids = set(zero_identity.get('case_ids', []))
+    # A batch summary arrives only after every answer in the batch is saved.
+    # Count the canonical per-case receipts so live progress includes partial batches.
+    submitted = sum((zero_folder / 'cases' / case / 'call_started.json').is_file() for case in zero_ids)
+    returned = sum((zero_folder / 'cases' / case / 'call_metadata.json').is_file() for case in zero_ids)
+    runtime_versions = setup.get('versions')
+    if plan.get('evaluation_backend') == 'vllm':
+        runtime_versions = {'torch': vllm_imports.get('torch'), 'cuda': vllm_imports.get('cuda'),
+                            'vllm': vllm_imports.get('vllm'),
+                            'transformers': zero_identity.get('transformers_version')}
     trained = read(runs / plan.get('sft_evaluation_output', 'editval200_v1/SFT-Qwen4-35B-A3B-native-e1.00-step2515') / 'generation_summary.json')
     training = runs / plan.get('sft_output', 'qwen4_full_sft_v1/train')
     state = read(training / 'state.json')
@@ -48,11 +60,12 @@ def collect(base):
         'downloaded_shards': len(shards), 'total_shards': 33,
         'expected_model_bytes': plan['storage']['model_bytes'],
         'model_snapshot_verified': bool(read(model / 'model_snapshot_complete.json')),
-        'runtime_stage': setup.get('stage'), 'runtime_versions': setup.get('versions'),
+        'runtime_stage': setup.get('stage'), 'runtime_versions': runtime_versions,
         'vllm_runtime': {k: vllm_imports.get(k) for k in ['stage', 'torch', 'cuda', 'vllm', 'device', 'visible_gpus']},
         'vllm_image': {k: vllm_image.get(k) for k in ['stage', 'extracted_layers', 'layers']},
         'vllm_smoke': {k: vllm_smoke.get(k) for k in ['stage', 'generated_text', 'output_tokens', 'generate_seconds', 'native_input_match']},
-        'zero_shot': {'generated': zero.get('recorded', 0), 'scheduled': 200,
+        'zero_shot': {'generated': max(zero.get('recorded', 0), returned), 'submitted': submitted,
+                      'model_ready': bool(read(zero_folder / 'model_ready.json')), 'scheduled': 200,
                       'quality': quality.get('Qwen4-35B-A3B-ZeroShot', {})},
         'sft_evaluation': {'generated': trained.get('recorded', 0), 'scheduled': 200,
                           'quality': quality.get('SFT-Qwen4-35B-A3B-native-e1.00-step2515', {})},
