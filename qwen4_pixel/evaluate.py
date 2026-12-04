@@ -5,10 +5,56 @@ import os
 from pathlib import Path
 import sys
 import time
+from types import SimpleNamespace
 
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
 from qwen4_pixel.io import authorization, configure, conversation, encode, sha, write
+
+
+class NativeEngine:
+    """Use the official model and exact native batch input IDs on available GPUs."""
+    def __init__(self, model_path, processor):
+        import torch
+        from transformers import AutoModelForImageTextToText
+        self.processor = processor
+        self.processor.tokenizer.padding_side = 'left'
+        self.model = AutoModelForImageTextToText.from_pretrained(
+            model_path, trust_remote_code=True, dtype=torch.bfloat16,
+            device_map='balanced', attn_implementation='sdpa')
+        self.model.eval()
+        self.device = self.model.get_input_embeddings().weight.device
+
+    def generate(self, prompts, params, **unused):
+        import torch
+        batch = self.processor.apply_chat_template(
+            [p['conversation'] for p in prompts], tokenize=True,
+            return_dict=True, return_tensors='pt', padding=True,
+            add_generation_prompt=True, tools=[], reasoning_effort='off',
+            preserve_thinking=True)
+        actual = [ids[mask.bool()].tolist() for ids, mask in
+                  zip(batch['input_ids'], batch['attention_mask'])]
+        if actual != [p['native_ids'] for p in prompts]:
+            raise ValueError('Native batched input differs from the frozen per-case stream')
+        width = batch['input_ids'].shape[1]
+        if width + 6144 > 16384:
+            raise ValueError('Frozen inference context budget exceeded')
+        batch = {k: v.to(self.device) for k, v in batch.items()}
+        stops = set(params.stop_token_ids)
+        if self.model.config.text_config.eos_token_id is not None:
+            stops.add(self.model.config.text_config.eos_token_id)
+        with torch.inference_mode():
+            generated = self.model.generate(**batch, do_sample=False, num_beams=1,
+                max_new_tokens=6144, eos_token_id=list(stops),
+                pad_token_id=self.processor.tokenizer.pad_token_id, use_cache=True)
+        responses = []
+        for prompt_ids, result in zip(actual, generated[:, width:].tolist()):
+            end = next((i for i, token in enumerate(result) if token in stops), None)
+            tokens = result[:end] if end is not None else result
+            finish = 'stop' if end is not None else 'length'
+            responses.append(SimpleNamespace(prompt_token_ids=prompt_ids,
+                outputs=[SimpleNamespace(token_ids=tokens, finish_reason=finish)]))
+        return responses
 
 
 def main():
@@ -22,6 +68,7 @@ def main():
     p.add_argument('--gpu', default='0,1,2,3,4,5,6,7')
     p.add_argument('--tensor-parallel', type=int, default=8)
     p.add_argument('--batch-size', type=int, default=16)
+    p.add_argument('--backend', choices=['transformers', 'vllm'], default='transformers')
     args = p.parse_args()
     authorization(args.project, 'zero_shot')
     configure(args.runtime)
@@ -33,8 +80,7 @@ def main():
     from PIL import Image
     import torch
     from transformers import AutoProcessor
-    import vllm
-    from vllm import LLM, SamplingParams
+    import transformers
     freeze = json.loads((args.tasks.parent / 'manifest.json').read_text())
     if sha(args.tasks) != freeze['tasks_sha256']:
         raise ValueError('Frozen validation changed')
@@ -46,7 +92,7 @@ def main():
     args.output.mkdir(parents=True)
     processor = AutoProcessor.from_pretrained(args.model, trust_remote_code=True)
     processor.image_processor.size = {'shortest_edge': 262144, 'longest_edge': 262144}
-    identity = {'name': args.name, 'backend': 'vllm', 'model': args.model,
+    identity = {'name': args.name, 'backend': args.backend, 'model': args.model,
                 'tasks_sha256': sha(args.tasks), 'scheduled': 200,
                 'case_ids': [t['id'] for t in tasks], 'outputs_per_case': 1,
                 'protocol': 'editval_source_first_single_completion_v1',
@@ -54,10 +100,15 @@ def main():
                 'reasoning_effort': 'off', 'no_target_input': True,
                 'decode_policy': 'deterministic greedy', 'temperature': 0,
                 'max_new_tokens': 6144, 'max_model_len': 16384,
-                'image_max_pixels': 262144, 'vllm_version': vllm.__version__,
+                'image_max_pixels': 262144, 'transformers_version': transformers.__version__,
                 'tensor_parallel': args.tensor_parallel, 'script_sha256': sha(__file__)}
     write(args.output / 'eval_run.json', identity)
-    engine = LLM(model=args.model, trust_remote_code=True, dtype='bfloat16',
+    if args.backend == 'transformers':
+        engine = NativeEngine(args.model, processor)
+        sampling = SimpleNamespace(stop_token_ids=[processor.tokenizer.convert_tokens_to_ids('<|im_end|>')])
+    else:
+        from vllm import LLM, SamplingParams
+        engine = LLM(model=args.model, trust_remote_code=True, dtype='bfloat16',
                  tensor_parallel_size=args.tensor_parallel, max_model_len=16384,
                  gpu_memory_utilization=.90, max_num_seqs=args.batch_size,
                  max_num_batched_tokens=4096, enforce_eager=True,
@@ -66,10 +117,11 @@ def main():
                  mm_processor_kwargs={'size': {'shortest_edge': 262144,
                                               'longest_edge': 262144}},
                  generation_config='vllm', seed=42)
+        sampling = SamplingParams(temperature=0, top_p=1, max_tokens=6144, n=1,
+            seed=42, stop_token_ids=[processor.tokenizer.convert_tokens_to_ids('<|im_end|>')],
+            skip_special_tokens=False)
     write(args.output / 'model_ready.json', {**identity, 'ready_at': time.time()})
     eos = processor.tokenizer.convert_tokens_to_ids('<|im_end|>')
-    sampling = SamplingParams(temperature=0, top_p=1, max_tokens=6144, n=1,
-                              seed=42, stop_token_ids=[eos], skip_special_tokens=False)
     counts = {}
     completed = 0
     for start in range(0, len(tasks), args.batch_size):
@@ -92,7 +144,8 @@ def main():
             images.append(image)
             natives.append(native['input_ids'][0].tolist())
             prompts.append({'prompt_token_ids': token_ids,
-                            'multi_modal_data': {'image': image}})
+                            'multi_modal_data': {'image': image},
+                            'conversation': conversation(row), 'native_ids': natives[-1]})
             write(case / 'input_identity.json', {
                 'native_expanded_input_tokens': len(natives[-1]),
                 'native_input_sha256': sha(task['image']),
@@ -113,11 +166,11 @@ def main():
                 raise ValueError('vLLM and native Qwen4 multimodal token IDs differ')
             meta = {'input_tokens': len(native), 'output_tokens': len(answer.token_ids),
                     'truncated': answer.finish_reason == 'length',
-                    'finish_reason': answer.finish_reason, 'backend': 'vllm'}
+                    'finish_reason': answer.finish_reason, 'backend': args.backend}
             write(case / 'call_metadata.json', meta)
             record = {k: task[k] for k in ['id', 'benchmark', 'edit_type', 'instruction',
                                           'source_group', 'source_sha256']}
-            record.update(model=args.name, call_metadata=meta, backend='vllm')
+            record.update(model=args.name, call_metadata=meta, backend=args.backend)
             try:
                 if meta['truncated']:
                     raise ValueError('Truncated completion')
@@ -138,10 +191,11 @@ def main():
             image.close()
         write(args.output / 'generation_summary.json', {
             'name': args.name, 'scheduled': 200, 'recorded': completed, 'statuses': counts,
-            'complete': completed == 200, 'updated': time.time(), 'backend': 'vllm',
+            'complete': completed == 200, 'updated': time.time(), 'backend': args.backend,
             'quality_evaluation_complete': False})
         print(json.dumps({'completed': completed, 'scheduled': 200, 'statuses': counts}), flush=True)
-    engine.llm_engine.engine_core.shutdown(timeout=30)
+    if args.backend == 'vllm':
+        engine.llm_engine.engine_core.shutdown(timeout=30)
     write(args.output / 'generation_exit.json', {'exit_code': 0, 'scheduled': 200,
                                                 'finished_at': time.time()})
 
