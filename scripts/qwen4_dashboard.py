@@ -83,6 +83,13 @@ def collect(base):
         and row_check.get('qwen_checkpoint_loaded') is False
         and row_check.get('native_full_model_integrated') is False
         and hashlib.sha256(row_file.read_bytes()).hexdigest() == row_config.get('summary_sha256'))
+    io_config = plan['sft'].get('cpu_checkpoint_io_validation', {})
+    io_file = runs / io_config.get('output', '__missing__') / 'summary.json'
+    io_check = read(io_file)
+    io_verified = bool(io_file.is_file() and io_check.get('passed') is True
+        and io_check.get('model_revision') == plan['model_revision']
+        and io_check.get('full_model_checkpoint_export_verified') is False
+        and hashlib.sha256(io_file.read_bytes()).hexdigest() == io_config.get('summary_sha256'))
     return {'model_id': plan['model_id'], 'model_revision': plan['model_revision'],
         'training_job': plan['training_job'], 'gpu_count': plan['gpu_count'],
         'gpu_model': plan.get('gpu_model'),
@@ -134,6 +141,12 @@ def collect(base):
                     'max_gradient_error': row_check.get('max_embedding_gradient_error') if row_verified else None,
                     'full_model_integrated': row_check.get('native_full_model_integrated') if row_verified else None,
                     'gpu_validation': row_check.get('gpu_validation') if row_verified else None},
+                'ngram_tensor_io': {
+                    'cpu_verified': io_verified,
+                    'scope': 'Tiny CPU pretrained-weight samples and tensor fragments only',
+                    'sample_bytes': io_check.get('real_payload_sample_bytes') if io_verified else None,
+                    'full_model_checkpoint_export_verified': io_check.get('full_model_checkpoint_export_verified') if io_verified else None,
+                    'gpu_validation': io_check.get('gpu_validation') if io_verified else None},
                 'full_parameter_update_verified': gradient.get('optimizer_step_applied') is True
                     and gradient.get('vision_master_delta_l1', 0) > 0
                     and gradient.get('language_master_delta_l1', 0) > 0},
