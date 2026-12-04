@@ -123,7 +123,8 @@ def main():
             'reduce_bucket_size': 33554432, 'stage3_prefetch_bucket_size': 33554432,
             'stage3_param_persistence_threshold': 10000,
             'stage3_gather_16bit_weights_on_model_save': True},
-        'steps_per_print': 100, 'wall_clock_breakdown': False}
+        'steps_per_print': 100, 'wall_clock_breakdown': False,
+        'zero_force_ds_cpu_optimizer': False}
     ds_context = HfDeepSpeedConfig(ds_config)
     model = AutoModelForImageTextToText.from_pretrained(
         args.model, trust_remote_code=True, dtype=torch.bfloat16,
