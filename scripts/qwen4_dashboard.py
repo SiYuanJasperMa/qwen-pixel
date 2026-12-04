@@ -132,6 +132,18 @@ def collect(base):
         and coordinator.get('pretrained_weights_loaded') is False
         and coordinator.get('sft_launched') is False
         and hashlib.sha256(coordinator_file.read_bytes()).hexdigest() == coordinator_config.get('summary_sha256'))
+    native_buffer_config = plan['sft'].get('cpu_native_buffer_validation', {})
+    native_buffer_file = runs / native_buffer_config.get('output', '__missing__') / 'summary.json'
+    native_buffers = read(native_buffer_file)
+    native_buffer_verified = bool(native_buffer_file.is_file() and native_buffers.get('passed') is True
+        and native_buffers.get('code_commit') == native_buffer_config.get('code_commit')
+        and native_buffers.get('model_revision') == plan['model_revision']
+        and len(native_buffers.get('generated_buffers', [])) == 4
+        and native_buffers.get('generated_buffer_dtype') == 'float32'
+        and native_buffers.get('all_parameters_remain_meta') is True
+        and native_buffers.get('pretrained_weights_loaded') is False
+        and native_buffers.get('sft_launched') is False
+        and hashlib.sha256(native_buffer_file.read_bytes()).hexdigest() == native_buffer_config.get('summary_sha256'))
     return {'model_id': plan['model_id'], 'model_revision': plan['model_revision'],
         'training_job': plan['training_job'], 'gpu_count': plan['gpu_count'],
         'gpu_model': plan.get('gpu_model'),
@@ -221,6 +233,15 @@ def collect(base):
                     'coordinated_preflight_verified': coordinator.get('all_rank_preflight_before_optimizer_mutation_verified') if coordinator_verified else None,
                     'full_qwen4_trainer_integrated': coordinator.get('full_qwen4_trainer_integrated') if coordinator_verified else None,
                     'gpu_parameter_update_verified': coordinator.get('gpu_parameter_update_verified') if coordinator_verified else None},
+                'native_generated_buffers': {
+                    'cpu_verified': native_buffer_verified,
+                    'scope': 'Native meta model and generated CPU rotary buffers only',
+                    'count': len(native_buffers.get('generated_buffers', [])) if native_buffer_verified else None,
+                    'dtype': native_buffers.get('generated_buffer_dtype') if native_buffer_verified else None,
+                    'saved_state_unchanged': native_buffers.get('saved_state_unchanged') if native_buffer_verified else None,
+                    'all_parameters_remain_meta': native_buffers.get('all_parameters_remain_meta') if native_buffer_verified else None,
+                    'full_qwen4_trainer_integrated': native_buffers.get('full_qwen4_trainer_integrated') if native_buffer_verified else None,
+                    'gpu_parameter_update_verified': native_buffers.get('gpu_parameter_update_verified') if native_buffer_verified else None},
                 'full_parameter_update_verified': training_ready.get('all_parameters_trainable') is True
                     and gradient.get('optimizer_step_applied') is True
                     and gradient.get('vision_master_delta_l1', 0) > 0
