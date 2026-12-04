@@ -18,6 +18,9 @@ def configure(runtime):
                       ('TRITON_CACHE_DIR', 'triton'), ('VLLM_CACHE_ROOT', 'vllm'),
                       ('TORCHINDUCTOR_CACHE_DIR', 'inductor'),
                       ('VLLM_RPC_BASE_PATH', 'rpc')]:
+        # Keep an explicit short IPC alias: Linux sockets allow only 107 bytes.
+        if key == 'VLLM_RPC_BASE_PATH' and os.environ.get(key):
+            continue
         directory = runtime / name
         directory.mkdir(parents=True, exist_ok=True)
         os.environ[key] = str(directory)
