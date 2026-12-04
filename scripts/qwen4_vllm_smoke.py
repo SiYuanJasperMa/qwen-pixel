@@ -27,11 +27,16 @@ def main():
 
     save()
     import torch
-    x = torch.ones(1, device='cuda')
-    save(stage='cuda_verified', torch=str(torch.__version__), cuda=torch.version.cuda,
-         device=torch.cuda.get_device_name(), capability=torch.cuda.get_device_capability(),
-         visible_gpus=torch.cuda.device_count(), tensor=float(x.item()))
-    del x
+    if args.mode == 'imports':
+        x = torch.ones(1, device='cuda')
+        save(stage='cuda_verified', torch=str(torch.__version__), cuda=torch.version.cuda,
+             device=torch.cuda.get_device_name(), capability=torch.cuda.get_device_capability(),
+             visible_gpus=torch.cuda.device_count(), tensor=float(x.item()))
+        del x
+    else:
+        # CUDA was checked separately. Keep this parent uninitialized so vLLM
+        # can fork workers instead of repeating cold imports in eight spawns.
+        save(torch=str(torch.__version__), cuda=torch.version.cuda)
     import vllm
     from vllm.model_executor.models import ModelRegistry
     arch = 'Qwen4MoeForConditionalGeneration'

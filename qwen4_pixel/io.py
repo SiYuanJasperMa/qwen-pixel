@@ -18,6 +18,14 @@ def configure(runtime):
                       ('TRITON_CACHE_DIR', 'triton'), ('VLLM_CACHE_ROOT', 'vllm'),
                       ('TORCHINDUCTOR_CACHE_DIR', 'inductor'),
                       ('VLLM_RPC_BASE_PATH', 'rpc')]:
+        # Communication rendezvous belongs in shared RAM, not on an NFS mount.
+        if key == 'TMPDIR' and os.environ.get('QWEN_PIXEL_IPC_TMPDIR'):
+            directory = Path(os.environ['QWEN_PIXEL_IPC_TMPDIR'])
+            if not str(directory.resolve()).startswith('/dev/shm/'):
+                raise ValueError('IPC temporary files must use shared RAM')
+            directory.mkdir(parents=True, exist_ok=True)
+            os.environ[key] = str(directory)
+            continue
         # Keep an explicit short IPC alias: Linux sockets allow only 107 bytes.
         if key == 'VLLM_RPC_BASE_PATH' and os.environ.get(key):
             continue
