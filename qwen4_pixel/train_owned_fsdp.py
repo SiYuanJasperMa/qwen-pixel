@@ -100,13 +100,13 @@ def loss_model(native, chunk_size):
         def forward(self, hidden, labels):
             return assistant_loss(hidden, self.weight, labels, chunk_size)
     class FullSFTModel(torch.nn.Module):
-        def __init__(self):
+        def __init__(self, base, head):
             super().__init__()
-            self.model, self.lm_head = native.model, AssistantHead(native.lm_head)
+            self.model, self.lm_head = base, AssistantHead(head)
         def forward(self, labels, **batch):
             result = self.model(**batch, use_cache=False, return_dict=True)
             return self.lm_head(result.last_hidden_state, labels)
-    return FullSFTModel()
+    return FullSFTModel(native.model, native.lm_head)
 
 
 def core_parameters(model, owned_parameter):
