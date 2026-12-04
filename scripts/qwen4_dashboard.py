@@ -98,6 +98,17 @@ def collect(base):
         and structure.get('model_revision') == plan['model_revision']
         and structure.get('checkpoint_tensor_payload_loaded') is False
         and hashlib.sha256(structure_file.read_bytes()).hexdigest() == structure_config.get('summary_sha256'))
+    optimizer_config = plan['sft'].get('cpu_owned_optimizer_validation', {})
+    optimizer_file = runs / optimizer_config.get('output', '__missing__') / 'summary.json'
+    owned_optimizer = read(optimizer_file)
+    optimizer_verified = bool(optimizer_file.is_file()
+        and owned_optimizer.get('passed') is True
+        and owned_optimizer.get('code_commit') == optimizer_config.get('code_commit')
+        and owned_optimizer.get('world_size') == owned_optimizer.get('rank_reports') == 8
+        and owned_optimizer.get('pretrained_weights_loaded') is False
+        and owned_optimizer.get('sft_launched') is False
+        and owned_optimizer.get('full_gpu_runtime_integration_verified') is False
+        and hashlib.sha256(optimizer_file.read_bytes()).hexdigest() == optimizer_config.get('summary_sha256'))
     return {'model_id': plan['model_id'], 'model_revision': plan['model_revision'],
         'training_job': plan['training_job'], 'gpu_count': plan['gpu_count'],
         'gpu_model': plan.get('gpu_model'),
@@ -162,6 +173,14 @@ def collect(base):
                     'names_and_other_shapes_preserved': structure.get('parameter_names_and_other_shapes_preserved') if structure_verified else None,
                     'vision_parameters_preserved': structure.get('vision_parameters_preserved') if structure_verified else None,
                     'gpu_runtime_verified': structure.get('full_gpu_runtime_integration_verified') if structure_verified else None},
+                'owned_row_optimizer': {
+                    'cpu_verified': optimizer_verified,
+                    'scope': 'Synthetic CPU AdamW equivalence and owned-row updates only',
+                    'world_size': owned_optimizer.get('world_size') if optimizer_verified else None,
+                    'synthetic_updates': owned_optimizer.get('distributed_updates') if optimizer_verified else None,
+                    'max_gradient_error': owned_optimizer.get('max_gradient_error') if optimizer_verified else None,
+                    'max_master_error': owned_optimizer.get('max_master_error') if optimizer_verified else None,
+                    'gpu_runtime_verified': owned_optimizer.get('full_gpu_runtime_integration_verified') if optimizer_verified else None},
                 'full_parameter_update_verified': training_ready.get('all_parameters_trainable') is True
                     and gradient.get('optimizer_step_applied') is True
                     and gradient.get('vision_master_delta_l1', 0) > 0
