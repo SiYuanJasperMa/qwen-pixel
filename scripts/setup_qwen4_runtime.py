@@ -58,9 +58,12 @@ def main():
                         'torchvision==0.29.2'], env=env, check=True)
         # The frozen prompt and parser import the executor and teacher client. The
         # fallback path exposes mistral_common, whose jsonschema import needs attrs.
+        # Qwen4 linear attention uses Triton kernels from flash-linear-attention,
+        # whose backward launches need cloudpickle.
         requirements = ['transformers==5.26.0', 'tiktoken', 'accelerate>=1.10.0',
                         'torch==2.14.0', 'torchvision==0.29.2',
-                        'pyarrow==25.0.1', 'openai==3.52.0', 'attrs==26.1.0']
+                        'pyarrow==25.0.1', 'openai==3.52.0', 'attrs==26.1.0',
+                        'flash-linear-attention==0.5.2', 'cloudpickle==3.1.2']
         if args.mode == 'train':
             requirements.append('deepspeed==0.20.2')
         elif args.vllm_spec:
