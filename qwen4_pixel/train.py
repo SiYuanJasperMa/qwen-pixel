@@ -87,7 +87,7 @@ def main():
     import deepspeed
     from deepspeed.utils import safe_get_local_fp32_param
     from transformers import AutoModelForImageTextToText, AutoProcessor
-    from transformers.integrations import HfDeepSpeedConfig
+    from transformers.integrations.deepspeed import HfDeepSpeedConfig
     rank, local, world = [int(os.environ[k]) for k in ['RANK', 'LOCAL_RANK', 'WORLD_SIZE']]
     if world != 8:
         raise ValueError('This full SFT run requires exactly eight GPUs')

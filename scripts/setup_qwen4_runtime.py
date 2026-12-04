@@ -56,8 +56,10 @@ def main():
         subprocess.run([args.uv, 'pip', 'install', '--python', py, '--no-cache',
                         'setuptools==80.9.0', 'wheel==0.45.1', 'torch==2.14.0',
                         'torchvision==0.29.2'], env=env, check=True)
+        # The frozen prompt and parser import the executor and teacher client.
         requirements = ['transformers==5.26.0', 'tiktoken', 'accelerate>=1.10.0',
-                        'torch==2.14.0', 'torchvision==0.29.2']
+                        'torch==2.14.0', 'torchvision==0.29.2',
+                        'pyarrow==25.0.1', 'openai==3.52.0']
         if args.mode == 'train':
             requirements.append('deepspeed==0.20.2')
         elif args.vllm_spec:
