@@ -109,6 +109,15 @@ def collect(base):
         and owned_optimizer.get('sft_launched') is False
         and owned_optimizer.get('full_gpu_runtime_integration_verified') is False
         and hashlib.sha256(optimizer_file.read_bytes()).hexdigest() == optimizer_config.get('summary_sha256'))
+    candidate_config = plan['sft'].get('cpu_checkpoint_candidate_validation', {})
+    candidate_file = runs / candidate_config.get('output', '__missing__') / 'summary.json'
+    candidate = read(candidate_file)
+    candidate_verified = bool(candidate_file.is_file() and candidate.get('passed') is True
+        and candidate.get('model_revision') == plan['model_revision']
+        and candidate.get('code_commit') == candidate_config.get('code_commit')
+        and candidate.get('pretrained_tensor_payload_loaded') is False
+        and candidate.get('full_model_checkpoint_export_verified') is False
+        and hashlib.sha256(candidate_file.read_bytes()).hexdigest() == candidate_config.get('summary_sha256'))
     return {'model_id': plan['model_id'], 'model_revision': plan['model_revision'],
         'training_job': plan['training_job'], 'gpu_count': plan['gpu_count'],
         'gpu_model': plan.get('gpu_model'),
@@ -181,6 +190,12 @@ def collect(base):
                     'max_gradient_error': owned_optimizer.get('max_gradient_error') if optimizer_verified else None,
                     'max_master_error': owned_optimizer.get('max_master_error') if optimizer_verified else None,
                     'gpu_runtime_verified': owned_optimizer.get('full_gpu_runtime_integration_verified') if optimizer_verified else None},
+                'checkpoint_candidate': {
+                    'cpu_verified': candidate_verified,
+                    'scope': 'CPU native export schema and tiny candidate indexes only',
+                    'native_serialized_keys': candidate.get('native_serialized_keys') if candidate_verified else None,
+                    'rejected_invalid_cases': len(candidate.get('rejection_cases', [])) if candidate_verified else None,
+                    'full_model_checkpoint_export_verified': candidate.get('full_model_checkpoint_export_verified') if candidate_verified else None},
                 'full_parameter_update_verified': training_ready.get('all_parameters_trainable') is True
                     and gradient.get('optimizer_step_applied') is True
                     and gradient.get('vision_master_delta_l1', 0) > 0
