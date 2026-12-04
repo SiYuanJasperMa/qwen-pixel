@@ -54,6 +54,21 @@ def test_observed_unbound_local_error_does_not_discard_a_resolved_rollout_group(
     assert stats['eligible'] and stats['reward_mean'] == pytest.approx(.04375)
 
 
+def test_observed_truncated_opencv_color_error_keeps_resolved_quality_rewards():
+    execution = {'status': 'failed', 'output': None, 'error':
+        'run.py, line 56, in paint\n    cv2.fillConvexPoly(flag, points, color)\n'
+        "cv2.error: OpenCV(5.0.0) :-1: error: (-5:Bad argument) in function 'fillConvexPoly'\n"
+        "> Scalar value for argument 'color' is not numeric"}
+    value = protocol.outcome_reward(execution, format_pass=True,
+        confirmed_failure=protocol.confirmed_program_failure(execution))
+    observed = [.1, .2890625, .05, .17734375, .05, None, .05, .965625]
+    outcomes = [{'reward': reward} for reward in observed]
+    outcomes[5] = value
+    assert value['status'] == 'known_execution_failure'
+    assert value['reward'] == pytest.approx(.05)
+    assert protocol.group_statistics(outcomes)['eligible']
+
+
 def test_raw_pass_with_quality_three_is_not_strict_success():
     raw=judge(visual_quality=3, **{'pass':True})
     value=protocol.outcome_reward({'status':'passed','output':'image.png'},raw)

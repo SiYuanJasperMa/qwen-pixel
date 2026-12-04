@@ -37,8 +37,8 @@ def confirmed_program_failure(execution):
                     'cannot allocate memory','error while loading shared libraries',
                     "No module named 'cv2'","No module named 'numpy'","No module named 'PIL'")
     if not error or any(marker in error for marker in infrastructure):return False
-    if ('cv2.error:' in error and 'Traceback (most recent call last):' in error
-            and any(marker in error for marker in
+    # The execution runner retains the traceback tail, which can omit its header.
+    if ('cv2.error:' in error and any(marker in error for marker in
                     ('Unsupported format or combination of formats', 'Assertion failed', 'Bad argument'))):
         return True
     return error=='no output.png' or any(marker in error for marker in (
