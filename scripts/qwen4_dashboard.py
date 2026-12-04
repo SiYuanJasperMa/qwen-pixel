@@ -55,6 +55,7 @@ def collect(base):
     if execution_complete:
         status = 'zero_shot_scored' if zero_quality.get('final_comparison_ready') else 'zero_shot_scoring'
     gradient = read(training / 'gradient_check.json')
+    training_ready = read(training / 'model_ready_rank0.json')
     audit_config = plan['sft'].get('input_budget_audit', {})
     audit_folder = runs / audit_config.get('output', '__missing__')
     audit = read(audit_folder / 'summary.json')
@@ -90,6 +91,13 @@ def collect(base):
         and io_check.get('model_revision') == plan['model_revision']
         and io_check.get('full_model_checkpoint_export_verified') is False
         and hashlib.sha256(io_file.read_bytes()).hexdigest() == io_config.get('summary_sha256'))
+    structure_config = plan['sft'].get('native_meta_row_structure', {})
+    structure_file = runs / structure_config.get('output', '__missing__') / 'summary.json'
+    structure = read(structure_file)
+    structure_verified = bool(structure_file.is_file() and structure.get('passed') is True
+        and structure.get('model_revision') == plan['model_revision']
+        and structure.get('checkpoint_tensor_payload_loaded') is False
+        and hashlib.sha256(structure_file.read_bytes()).hexdigest() == structure_config.get('summary_sha256'))
     return {'model_id': plan['model_id'], 'model_revision': plan['model_revision'],
         'training_job': plan['training_job'], 'gpu_count': plan['gpu_count'],
         'gpu_model': plan.get('gpu_model'),
@@ -147,7 +155,16 @@ def collect(base):
                     'sample_bytes': io_check.get('real_payload_sample_bytes') if io_verified else None,
                     'full_model_checkpoint_export_verified': io_check.get('full_model_checkpoint_export_verified') if io_verified else None,
                     'gpu_validation': io_check.get('gpu_validation') if io_verified else None},
-                'full_parameter_update_verified': gradient.get('optimizer_step_applied') is True
+                'native_meta_row_structure': {
+                    'cpu_verified': structure_verified,
+                    'scope': 'Meta model structure only; no weights, forward or trainer',
+                    'world_size': structure.get('world_size') if structure_verified else None,
+                    'names_and_other_shapes_preserved': structure.get('parameter_names_and_other_shapes_preserved') if structure_verified else None,
+                    'vision_parameters_preserved': structure.get('vision_parameters_preserved') if structure_verified else None,
+                    'gpu_runtime_verified': structure.get('full_gpu_runtime_integration_verified') if structure_verified else None},
+                'full_parameter_update_verified': training_ready.get('all_parameters_trainable') is True
+                    and gradient.get('optimizer_step_applied') is True
                     and gradient.get('vision_master_delta_l1', 0) > 0
-                    and gradient.get('language_master_delta_l1', 0) > 0},
+                    and gradient.get('language_master_delta_l1', 0) > 0
+                    and gradient.get('ngram_master_delta_l1', 0) > 0},
         'code_commit': plan.get('code_commit'), 'rl_paused': True}

@@ -98,9 +98,11 @@ render = function(){
     if(q.gpu_resource_state==='resource_job_stopped')$('training-priority').textContent+=' 原 GPU 资源 Job 已停止，当前可用8卡资源尚未确认。网页发布已转到 CPU。';
     $('sft-note').textContent=(q.sft.step==null?'Qwen4 SFT 尚未启动，暂无训练 loss 和参数更新记录。':'Qwen4 SFT 已有实际更新记录。')+'验证使用冻结 EditVal-200，每题只看原图与指令，单次 greedy 输出，最多 6,144 tokens。';
     if(budget.verified)$('sft-note').textContent+=' '+fmt(budget.rows)+' 条训练数据已完成 CPU 输入检查：最长上下文 '+fmt(budget.context_tokens_max)+' / '+fmt(budget.context_limit)+' tokens，最长监督答案 '+fmt(budget.assistant_tokens_max)+' / '+fmt(budget.actor_output_limit)+' tokens；数据保持不变。';
-    if(q.sft.full_parameter_preparation?.cpu_scope_verified && q.sft.full_parameter_update_verified!==true)$('sft-note').textContent+=' CPU 模型结构与参数形状核查已通过。'+(q.sft.full_parameter_preparation.checked_trainer_freezes_ngram?'本轮检查的旧 trainer 冻结 n-gram 表，完整参数 GPU 训练实现仍待验证。':'完整参数 GPU 更新仍待验证。');
-    if(q.sft.row_sharding_component?.cpu_verified && q.sft.row_sharding_component.full_model_integrated!==true)$('sft-note').textContent+=' 大表分片组件已通过8个CPU rank的小型合成张量前向、梯度与权重重组测试；整模型集成和GPU验证尚未完成。';
-    if(q.sft.ngram_tensor_io?.cpu_verified)$('sft-note').textContent+=' CPU权重小切片与分块片段导出已逐位读回验证；完整模型checkpoint导出尚未验收。';
+    let prep=$('cpu-preparation');
+    if(!prep){prep=document.createElement('details');prep.id='cpu-preparation';prep.innerHTML='<summary>CPU训练准备 · GPU整体验证仍待完成</summary><ul id="cpu-checks"></ul><p>上述检查分别使用meta模型、小型合成张量或4 KiB权重样本。GPU整模型运行、实际参数更新和完整checkpoint另行验收。</p>';$('sft').appendChild(prep);}
+    prep.querySelector('summary').textContent='CPU训练准备 · '+(q.sft.full_parameter_update_verified?'GPU参数更新已有验收记录，整轮结果另行验收':'GPU整体验证仍待完成');
+    const cpuChecks=[['20,120条原生输入与监督标签',budget.verified],['原生模型参数形状',q.sft.full_parameter_preparation?.cpu_scope_verified],['8个CPU rank的分片前向、梯度与权重重组（合成float64张量）',q.sft.row_sharding_component?.cpu_verified],['BF16权重小切片与分块片段I/O',q.sft.ngram_tensor_io?.cpu_verified],['8个CPU rank接入原生meta模型的结构与参数覆盖',q.sft.native_meta_row_structure?.cpu_verified]];
+    $('cpu-checks').innerHTML=cpuChecks.map(([name,passed])=>'<li>'+esc(name)+'：'+(passed?'已通过':'待验证')+'</li>').join('');
     chart('loss',[{name:'Qwen4 全参数 SFT',points:q.sft.loss_curve||[]}],'训练轮次','loss');
     $('references').insertAdjacentHTML('beforeend',[[q.zero_shot,'Qwen4-35B-A3B · Zero-shot'],[q.sft_evaluation,'Qwen4-35B-A3B · SFT 一轮']].filter(([entry])=>entry.generated!=null).map(([entry,name])=>`<tr><td>${esc(name)}</td><td>${entry.quality.recorded==null?'待核验':fmt(entry.quality.recorded)} / 200</td><td>${entry.quality.judged==null?'待核验':fmt(entry.quality.judged)}</td><td>${entry.quality.method_failures==null?'待核验':fmt(entry.quality.method_failures)}</td><td>${entry.quality.final_comparison_ready?fmt(entry.quality.image_pass):'待评分'}</td><td>${entry.quality.final_comparison_ready?rate(entry.quality.overall_pass_rate):'未完成'}</td></tr>`).join(''));
     $('validation').querySelector('h2').textContent='EditVal-200：模型效果与 teacher 对照';
