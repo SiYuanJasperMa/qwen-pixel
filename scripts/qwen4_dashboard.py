@@ -76,6 +76,13 @@ def collect(base):
         and capacity.get('cpu_meta_scope_verified') is True
         and capacity.get('model_revision') == plan['model_revision']
         and hashlib.sha256(capacity_file.read_bytes()).hexdigest() == capacity_config.get('summary_sha256'))
+    row_config = plan['sft'].get('cpu_row_shard_validation', {})
+    row_file = runs / row_config.get('output', '__missing__') / 'summary.json'
+    row_check = read(row_file)
+    row_verified = bool(row_file.is_file() and row_check.get('passed') is True
+        and row_check.get('qwen_checkpoint_loaded') is False
+        and row_check.get('native_full_model_integrated') is False
+        and hashlib.sha256(row_file.read_bytes()).hexdigest() == row_config.get('summary_sha256'))
     return {'model_id': plan['model_id'], 'model_revision': plan['model_revision'],
         'training_job': plan['training_job'], 'gpu_count': plan['gpu_count'],
         'gpu_model': plan.get('gpu_model'),
@@ -119,6 +126,14 @@ def collect(base):
                     'gpu_memory_gib_assumption': capacity.get('nominal_gpu_gib_assumption') if capacity_verified else None,
                     'gpu_update_verified': capacity.get('full_parameter_gpu_update_verified') if capacity_verified else None,
                     'memory_estimate_scope': 'Static lower bound; not a measured training peak'},
+                'row_sharding_component': {
+                    'cpu_verified': row_verified,
+                    'scope': 'Synthetic CPU component test; full-model integration not verified',
+                    'dtype': row_config.get('validation_dtype') if row_verified else None,
+                    'world_size': row_check.get('world_size') if row_verified else None,
+                    'max_gradient_error': row_check.get('max_embedding_gradient_error') if row_verified else None,
+                    'full_model_integrated': row_check.get('native_full_model_integrated') if row_verified else None,
+                    'gpu_validation': row_check.get('gpu_validation') if row_verified else None},
                 'full_parameter_update_verified': gradient.get('optimizer_step_applied') is True
                     and gradient.get('vision_master_delta_l1', 0) > 0
                     and gradient.get('language_master_delta_l1', 0) > 0},
