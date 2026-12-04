@@ -40,6 +40,8 @@ def request_matches(plan, args):
         ('context', args.max_seq_len, plan['sft']['max_seq_len'])]:
         if actual != expected:
             raise ValueError('Frozen training setting differs: ' + name)
+    if args.image_max_pixels != plan['validation']['image_max_pixels']:
+        raise ValueError('Frozen source image budget differs')
     if (args.epochs != 1 or args.global_batch != 8 or args.expected_updates != 2515
             or plan['sft']['rows'] != 20120 or not plan['sft']['includes_vision']):
         raise ValueError('Bind the full-parameter, vision-inclusive one-epoch experiment')
@@ -243,6 +245,7 @@ def parser():
     p.add_argument('--global-batch', type=int, default=8)
     p.add_argument('--expected-updates', type=int, default=2515)
     p.add_argument('--ce-chunk-size', type=int, default=128)
+    p.add_argument('--image-max-pixels', type=int, default=262144)
     return p
 
 
@@ -380,7 +383,8 @@ def main():
         'gpu_first_forward_verified': None}
     write(args.output / f'model_ready_rank{rank}.json', identity)
     processor = AutoProcessor.from_pretrained(args.model, local_files_only=True, trust_remote_code=True)
-    processor.image_processor.size = {'shortest_edge': 262144, 'longest_edge': 262144}
+    processor.image_processor.size = {'shortest_edge': args.image_max_pixels,
+                                     'longest_edge': args.image_max_pixels}
     order = list(range(len(rows)))
     random.Random(42).shuffle(order)
     started, tokens = time.time(), 0
