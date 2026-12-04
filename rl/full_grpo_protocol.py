@@ -42,7 +42,7 @@ def confirmed_program_failure(execution):
                     ('Unsupported format or combination of formats', 'Assertion failed', 'Bad argument'))):
         return True
     return error=='no output.png' or any(marker in error for marker in (
-        'NameError:','TypeError:','ValueError:','AttributeError:','SyntaxError:',
+        'NameError:','UnboundLocalError:','TypeError:','ValueError:','AttributeError:','SyntaxError:',
         'ZeroDivisionError:','IndexError:','KeyError:','ImportError:'))
 
 

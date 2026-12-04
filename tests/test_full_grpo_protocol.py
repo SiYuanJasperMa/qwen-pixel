@@ -37,6 +37,23 @@ def test_observed_opencv_dtype_error_is_program_failure_but_allocation_stays_unk
     assert not protocol.confirmed_program_failure({'status':'failed','error':'cv2.error: Failed to allocate memory'})
 
 
+def test_observed_unbound_local_error_does_not_discard_a_resolved_rollout_group():
+    execution = {'status': 'failed', 'output': None, 'error':
+        'run.py, line 53, in shape\n    d.line(coords, fill=255)\n'
+        "UnboundLocalError: cannot access local variable 'coords' where it is not associated with a value"}
+    value = protocol.outcome_reward(execution, format_pass=True,
+        confirmed_failure=protocol.confirmed_program_failure(execution))
+    known = protocol.outcome_reward({'status': 'failed', 'error': 'TypeError: bad mask'},
+        format_pass=True, confirmed_failure=True)
+    syntax = protocol.outcome_reward({'status': 'parse_error'},
+        format_pass=False, confirmed_failure=True)
+    stats = protocol.group_statistics([known] * 6 + [value, syntax])
+    assert value['status'] == 'known_execution_failure'
+    assert value['reward'] == pytest.approx(.05)
+    assert value['strict_pass'] is False
+    assert stats['eligible'] and stats['reward_mean'] == pytest.approx(.04375)
+
+
 def test_raw_pass_with_quality_three_is_not_strict_success():
     raw=judge(visual_quality=3, **{'pass':True})
     value=protocol.outcome_reward({'status':'passed','output':'image.png'},raw)
