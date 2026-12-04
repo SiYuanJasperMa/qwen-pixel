@@ -183,6 +183,8 @@ def collect(base):
             'count': idle.get('verified_idle_gpu_count') if idle_fresh else None,
             'checked_at': idle.get('checked_at') if idle_bound else None,
             'native_CUDA_query_status': idle.get('native_CUDA_query_status') if idle_bound else None,
+            'native_CUDA_initialization_verified': idle.get('native_CUDA_initialization_verified') if idle_bound else None,
+            'runtime_versions': idle.get('runtime_versions') if idle_bound else None,
             'native_model_ready_verified': idle.get('native_model_ready_verified') if idle_bound else None,
             'installed_versions': idle.get('installed_package_metadata', {}).get('installed_versions') if idle_bound else None},
         'status': status,
