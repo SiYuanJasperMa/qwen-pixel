@@ -86,7 +86,7 @@ render = function(){
   if(rl.evaluations?.length)$('rl').querySelectorAll('article p')[1].textContent+=' checkpoint验证：'+rl.evaluations.map(r=>'update '+fmt(r.optimizer_updates)+'，生成 '+fmt(r.generated)+' / 200，完整判定 '+(r.completed==null?'待核验':fmt(r.completed))+' / 200，通过率 '+rate(r.overall_pass_rate)).join('；')+'。';
   const q=c.qwen4||{};
   if(q.model_id){
-    const stageNames={waiting_prerequisites:'准备权重与环境',zero_shot:'Zero-shot评测',full_sft:'全参数SFT',sft_evaluation:'SFT后复测',complete:'训练与推理已结束',failed:'实验中断',prerequisite_failed:'运行环境待修复'};
+    const stageNames={waiting_prerequisites:'准备权重与环境',waiting_gpu:'等待8卡空闲',zero_shot:'Zero-shot评测',full_sft:'全参数SFT',sft_evaluation:'SFT后复测',complete:'训练与推理已结束',failed:'实验中断',prerequisite_failed:'运行环境待修复'};
     const stage=q.runtime_stage==='failed'?'运行环境待修复':stageNames[q.status]||'准备中';
     const before=q.zero_shot?.quality||{},after=q.sft_evaluation?.quality||{};
     $('cards').innerHTML=[['Qwen4-35B-A3B',stage,'8 × H20 · '+esc(q.training_job)],['Zero-shot 推理',fmt(q.zero_shot.generated)+' / 200',before.final_comparison_ready?'严格通过 '+rate(before.overall_pass_rate):'严格成功率待评分'],['一轮全参数 SFT',fmt(q.sft.step)+' / 2,515',q.sft.loss==null?'训练尚未产生 loss':'最新 loss '+q.sft.loss.toFixed(4)],['SFT 后推理',fmt(q.sft_evaluation.generated)+' / 200',after.final_comparison_ready?'严格通过 '+rate(after.overall_pass_rate):'严格成功率待评分']].map(x=>`<article class="card"><div class="label">${x[0]}</div><div class="big">${x[1]}</div><div class="small">${x[2]}</div></article>`).join('');

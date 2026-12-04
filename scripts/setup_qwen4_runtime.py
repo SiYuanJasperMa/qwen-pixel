@@ -40,7 +40,8 @@ def main():
         env[key] = str(directory)
     env.update(PYTHONDONTWRITEBYTECODE='1', DS_BUILD_OPS='0',
                HF_ENDPOINT='https://hf-mirror.com',
-               UV_CACHE_DIR=str(args.runtime / 'uv_cache'))
+               UV_CACHE_DIR=str(args.runtime / 'uv_cache'),
+               LD_LIBRARY_PATH='/mnt/bn/embodied-lf3/masiyuan/qwen_pixel/benchmarks/five_suite_20261128/runtime/cuda_compat13/usr/local/cuda-13.0/compat')
     try:
         subprocess.run([args.uv, 'venv', '--python', args.base_python, str(args.environment)],
                        env=env, check=True)

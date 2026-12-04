@@ -46,6 +46,25 @@ def main():
             break
         time.sleep(20)
     for stage in manifest['commands']:
+        # These are shared research resources. A model must not start while
+        # another experiment occupies the allocated devices.
+        while True:
+            authorization(project, 'zero_shot')
+            authorization(project, 'sft')
+            probe = subprocess.run(['nvidia-smi', '--query-gpu=index,memory.used',
+                '--format=csv,noheader,nounits'], stdout=subprocess.PIPE,
+                text=True, check=True, timeout=20)
+            usage = {int(line.split(',')[0]): int(line.split(',')[1])
+                     for line in probe.stdout.splitlines() if line.strip()}
+            selected = manifest.get('gpu_indices', list(range(8)))
+            busy = [i for i in selected if usage.get(i, 10**9) > 512]
+            if not busy:
+                break
+            state.update(stage='waiting_gpu', deferred_stage=stage['name'],
+                         busy_gpu_indices=busy, gpu_memory_mib=usage,
+                         updated_at=time.time())
+            write(state_path, state)
+            time.sleep(30)
         entry = {'name': stage['name'], 'command': stage['argv'],
                  'started_at': time.time(), 'status': 'starting'}
         state.update(stage=stage['name'], updated_at=time.time())
