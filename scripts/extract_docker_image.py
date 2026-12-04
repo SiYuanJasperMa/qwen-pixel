@@ -47,11 +47,69 @@ def apply_whiteouts(root):
         marker.unlink()
 
 
+def write_file(target, content, executable):
+    target.write_bytes(content)
+    if executable:
+        target.chmod(0o755)
+
+
+def extract_layer(archive, root, workers):
+    """Create a layer's files with many threads; network storage is slow per file."""
+    with tarfile.open(archive, 'r:gz') as tar:
+        members = [m for m in tar if not m.name.lstrip('./').startswith('dev/')]
+    names = {m.name for m in members}
+    folders = {root / m.name for m in members if m.isdir()}
+    folders.update((root / m.name).parent for m in members if m.isfile())
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        # Parents exist before any file is written, so directory creation also runs in parallel.
+        wanted = {p for folder in folders for p in [folder] + list(folder.parents)}
+        wanted = {p for p in wanted if p == root or root in p.parents}
+        for depth in range(1, 14):
+            level = [p for p in wanted if len(p.relative_to(root).parts) == depth]
+            list(pool.map(lambda p: p.mkdir(exist_ok=True), level))
+    with tarfile.open(archive, 'r:gz') as tar, ThreadPoolExecutor(max_workers=workers) as pool:
+        pending, links = [], []
+
+        def drain(limit):
+            while len(pending) >= limit:
+                pending.pop(0).result()
+
+        for member in tar:
+            if member.name not in names:
+                continue
+            target = root / member.name
+            if member.issym() or member.islnk():
+                links.append(member)
+            elif member.isfile():
+                source = tar.extractfile(member)
+                if source is None:
+                    continue
+                executable = bool(member.mode & 0o111)
+                if member.size >= 64 * 1024 ** 2:
+                    write_file(target, source.read(), executable)
+                else:
+                    pending.append(pool.submit(write_file, target, source.read(), executable))
+                    drain(256)
+        for future in pending:
+            future.result()
+        for member in links:
+            target = root / member.name
+            if member.issym():
+                if not (target.is_symlink() and os.readlink(target) == member.linkname):
+                    if target.is_symlink() or target.exists():
+                        target.unlink()
+                    target.symlink_to(member.linkname)
+            elif not target.exists():
+                os.link(root / member.linkname, target)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--tag', required=True)
     p.add_argument('--workspace', type=Path, required=True)
     p.add_argument('--workers', type=int, default=6)
+    p.add_argument('--extract-workers', type=int, default=48)
+    p.add_argument('--start-layer', type=int, default=0)
     args = p.parse_args()
     if not str(args.workspace.resolve()).startswith('/mnt/bn/'):
         raise ValueError('The image must be materialized on cloud storage')
@@ -100,10 +158,11 @@ def main():
     save(stage='extracting', download_seconds=round(time.time() - started, 1),
          layers_downloaded=sum(1 for _, how in results if how == 'downloaded'))
     for index, layer in enumerate(layers):
+        if index < args.start_layer:
+            continue
         archive = blobs / (layer['digest'].split(':')[1] + '.tar.gz')
         # Device nodes belong to the host; everything else keeps the image's layout.
-        subprocess.run(['tar', '-xzf', str(archive), '-C', str(root), '--no-same-owner',
-                        '--delay-directory-restore', '--exclude=dev/*', '--exclude=./dev/*'], check=True)
+        extract_layer(archive, root, args.extract_workers)
         apply_whiteouts(root)
         save(extracted_layers=index + 1)
     save(stage='complete', completed_at=time.time())

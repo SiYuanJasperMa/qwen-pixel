@@ -58,6 +58,30 @@ class NativeEngine:
         return responses
 
 
+def execute(task, case, text, meta, name, backend):
+    """Parse and run one saved completion in the frozen execution environment."""
+    from api_probe import parse_answer, audit
+    from build_teacher_magicbrush_inpaint import run_code
+    record = {k: task[k] for k in ['id', 'benchmark', 'edit_type', 'instruction',
+                                  'source_group', 'source_sha256']}
+    record.update(model=name, call_metadata=meta, backend=backend)
+    try:
+        if meta['truncated']:
+            raise ValueError('Truncated completion')
+        code = parse_answer(text)['executable_code']
+        audit(code)
+        (case / 'program.py').write_text(code)
+        result = run_code(code, Path(task['image']), case / 'edited.png')
+        record.update(parsed=True, execution=result, image=result.get('output'),
+                      status='generated_pending_score' if result.get('output') else result['status'])
+    except Exception as exc:
+        record.update(status='method_or_service_error', error_type=type(exc).__name__,
+                      error=str(exc)[:500])
+    record['finished_at'] = time.time()
+    write(case / 'result.json', record)
+    return record['status']
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--project', type=Path, required=True)
@@ -70,27 +94,50 @@ def main():
     p.add_argument('--tensor-parallel', type=int, default=8)
     p.add_argument('--batch-size', type=int, default=16)
     p.add_argument('--backend', choices=['transformers', 'vllm'], default='transformers')
+    # A model runtime and the frozen program executor may be different interpreters.
+    p.add_argument('--stage', choices=['all', 'generate', 'execute'], default='all')
     args = p.parse_args()
     authorization(args.project, 'zero_shot')
     configure(args.runtime)
     os.environ['CUDA_VISIBLE_DEVICES'] = args.gpu
     sys.path.insert(0, str(CODE / 'benchmarks/five_suite_20261128'))
     sys.path.insert(0, str(CODE / 'scripts'))
-    from api_probe import SYSTEM, PROMPT, parse_answer, audit
-    from build_teacher_magicbrush_inpaint import run_code
-    from PIL import Image
-    import torch
-    from transformers import AutoProcessor
-    import transformers
+    from api_probe import SYSTEM, PROMPT
     freeze = json.loads((args.tasks.parent / 'manifest.json').read_text())
     if sha(args.tasks) != freeze['tasks_sha256']:
         raise ValueError('Frozen validation changed')
     tasks = [json.loads(l) for l in args.tasks.read_text().splitlines() if l.strip()]
     if len(tasks) != 200 or len({t['id'] for t in tasks}) != 200:
         raise ValueError('Expected the unchanged 200-case comparison')
+    if args.stage == 'execute':
+        if not args.output.is_dir():
+            raise ValueError('Saved generation output required')
+        identity = json.loads((args.output / 'eval_run.json').read_text())
+        if identity['tasks_sha256'] != sha(args.tasks) or identity['case_ids'] != [t['id'] for t in tasks]:
+            raise ValueError('Saved generation belongs to another task set')
+        counts, completed = {}, 0
+        for task in tasks:
+            case = args.output / 'cases' / task['id']
+            meta = json.loads((case / 'call_metadata.json').read_text())
+            status = execute(task, case, (case / 'visible_answer.txt').read_text(), meta,
+                             identity['name'], identity['backend'])
+            counts[status] = counts.get(status, 0) + 1
+            completed += 1
+        write(args.output / 'generation_summary.json', {
+            'name': identity['name'], 'scheduled': 200, 'recorded': completed, 'statuses': counts,
+            'complete': completed == 200, 'updated': time.time(), 'backend': identity['backend'],
+            'execution_complete': True, 'quality_evaluation_complete': False})
+        write(args.output / 'generation_exit.json', {'exit_code': 0, 'scheduled': 200,
+                                                    'stage': 'execute', 'finished_at': time.time()})
+        print(json.dumps({'executed': completed, 'scheduled': 200, 'statuses': counts}), flush=True)
+        return
     if args.output.exists():
         raise ValueError('Fresh evaluation output required; no repeated calls')
     args.output.mkdir(parents=True)
+    from PIL import Image
+    import torch
+    from transformers import AutoProcessor
+    import transformers
     processor = AutoProcessor.from_pretrained(args.model, trust_remote_code=True)
     processor.image_processor.size = {'shortest_edge': 262144, 'longest_edge': 262144}
     identity = {'name': args.name, 'backend': args.backend, 'model': args.model,
@@ -104,7 +151,8 @@ def main():
                 'image_max_pixels': 262144, 'transformers_version': transformers.__version__,
                 'tensor_parallel': args.tensor_parallel if args.backend == 'vllm' else None,
                 'placement_strategy': 'tensor_parallel' if args.backend == 'vllm' else 'balanced_model_parallel',
-                'visible_gpu_count': len(args.gpu.split(',')), 'script_sha256': sha(__file__)}
+                'visible_gpu_count': len(args.gpu.split(',')), 'script_sha256': sha(__file__),
+                'stage': args.stage, 'python': sys.version.split()[0]}
     write(args.output / 'eval_run.json', identity)
     if args.backend == 'transformers':
         engine = NativeEngine(args.model, processor)
@@ -173,36 +221,30 @@ def main():
                     'truncated': answer.finish_reason == 'length',
                     'finish_reason': answer.finish_reason, 'backend': args.backend}
             write(case / 'call_metadata.json', meta)
-            record = {k: task[k] for k in ['id', 'benchmark', 'edit_type', 'instruction',
-                                          'source_group', 'source_sha256']}
-            record.update(model=args.name, call_metadata=meta, backend=args.backend)
-            try:
-                if meta['truncated']:
-                    raise ValueError('Truncated completion')
-                code = parse_answer(text)['executable_code']
-                audit(code)
-                (case / 'program.py').write_text(code)
-                result = run_code(code, Path(task['image']), case / 'edited.png')
-                record.update(parsed=True, execution=result, image=result.get('output'),
-                              status='generated_pending_score' if result.get('output') else result['status'])
-            except Exception as exc:
-                record.update(status='method_or_service_error', error_type=type(exc).__name__,
-                              error=str(exc)[:500])
-            record['finished_at'] = time.time()
-            write(case / 'result.json', record)
-            counts[record['status']] = counts.get(record['status'], 0) + 1
             completed += 1
+            if args.stage == 'generate':
+                write(case / 'pending_execution.json', {'at': time.time()})
+                continue
+            status = execute(task, case, text, meta, args.name, args.backend)
+            counts[status] = counts.get(status, 0) + 1
         for image in images:
             image.close()
         write(args.output / 'generation_summary.json', {
             'name': args.name, 'scheduled': 200, 'recorded': completed, 'statuses': counts,
             'complete': completed == 200, 'updated': time.time(), 'backend': args.backend,
-            'quality_evaluation_complete': False})
+            'execution_pending': args.stage == 'generate', 'quality_evaluation_complete': False})
         print(json.dumps({'completed': completed, 'scheduled': 200, 'statuses': counts}), flush=True)
     if args.backend == 'vllm':
-        engine.llm_engine.engine_core.shutdown(timeout=30)
+        # Engine releases differ between vLLM releases; exit also closes them.
+        core = getattr(getattr(engine, 'llm_engine', None), 'engine_core', None)
+        shutdown = getattr(core, 'shutdown', None)
+        if shutdown is not None:
+            try:
+                shutdown(timeout=30)
+            except TypeError:
+                shutdown()
     write(args.output / 'generation_exit.json', {'exit_code': 0, 'scheduled': 200,
-                                                'finished_at': time.time()})
+                                                'stage': args.stage, 'finished_at': time.time()})
 
 
 if __name__ == '__main__':
