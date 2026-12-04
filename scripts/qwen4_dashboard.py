@@ -36,6 +36,7 @@ def collect(base):
     gradient = read(training / 'gradient_check.json')
     return {'model_id': plan['model_id'], 'model_revision': plan['model_revision'],
         'training_job': plan['training_job'], 'gpu_count': plan['gpu_count'],
+        'gpu_resource_state': plan.get('gpu_resource_state'),
         'status': campaign.get('stage', plan['status']),
         'backend': plan.get('evaluation_backend', 'transformers'),
         'download_stage': download.get('stage'),
