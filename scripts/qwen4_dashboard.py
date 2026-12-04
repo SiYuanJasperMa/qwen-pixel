@@ -69,6 +69,13 @@ def collect(base):
         and audit.get('recorded') == plan['sft']['rows']
         and hashlib.sha256(audit_summary.read_bytes()).hexdigest()
             == audit_receipt.get('summary_sha256'))
+    capacity_config = plan['sft'].get('cpu_capacity_audit', {})
+    capacity_file = runs / capacity_config.get('output', '__missing__') / 'summary.json'
+    capacity = read(capacity_file)
+    capacity_verified = bool(capacity_file.is_file()
+        and capacity.get('cpu_meta_scope_verified') is True
+        and capacity.get('model_revision') == plan['model_revision']
+        and hashlib.sha256(capacity_file.read_bytes()).hexdigest() == capacity_config.get('summary_sha256'))
     return {'model_id': plan['model_id'], 'model_revision': plan['model_revision'],
         'training_job': plan['training_job'], 'gpu_count': plan['gpu_count'],
         'gpu_model': plan.get('gpu_model'),
@@ -104,6 +111,14 @@ def collect(base):
                     'actor_output_limit': audit.get('actor_output_limit') if audit_verified else None,
                     'scope': 'CPU native encoding, prefix, labels and length budgets',
                     'training_launched': audit.get('training_launched') if audit_verified else None},
+                'full_parameter_preparation': {
+                    'cpu_scope_verified': capacity_verified,
+                    'checked_trainer_freezes_ngram': capacity.get('checked_trainer_freezes_ngram') if capacity_verified else None,
+                    'naive_zero3_minimum_peak_gib': capacity.get('naive_zero3_minimum_peak_gib') if capacity_verified else None,
+                    'gpu_count_assumption': capacity.get('world_size_assumption') if capacity_verified else None,
+                    'gpu_memory_gib_assumption': capacity.get('nominal_gpu_gib_assumption') if capacity_verified else None,
+                    'gpu_update_verified': capacity.get('full_parameter_gpu_update_verified') if capacity_verified else None,
+                    'memory_estimate_scope': 'Static lower bound; not a measured training peak'},
                 'full_parameter_update_verified': gradient.get('optimizer_step_applied') is True
                     and gradient.get('vision_master_delta_l1', 0) > 0
                     and gradient.get('language_master_delta_l1', 0) > 0},
