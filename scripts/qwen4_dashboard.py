@@ -28,7 +28,7 @@ def collect(base):
         and all(row.get('memory_used_mib') == row.get('utilization_percent') == 0 for row in idle['gpu_rows'])
         and idle.get('gpu_process_query', {}).get('exit_code') == 0
         and not idle.get('gpu_process_query', {}).get('output', '').strip())
-    idle_age = ((datetime.now(timezone.utc) - datetime.fromisoformat(idle['checked_at'].replace('Z', '+00:00))).total_seconds()
+    idle_age = ((datetime.now(timezone.utc) - datetime.fromisoformat(idle['checked_at'].replace('Z', '+00:00'))).total_seconds()
                 if idle_bound else None)
     idle_fresh = idle_bound and 0 <= idle_age <= 600
     model = runs / plan['model_directory']
