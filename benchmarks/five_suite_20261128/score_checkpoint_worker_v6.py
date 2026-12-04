@@ -32,6 +32,8 @@ def main():
     parser.add_argument('--auth-file', type=Path, required=True)
     parser.add_argument('--workers', type=int, default=1)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--models', nargs='+')
+    parser.add_argument('--exit-when-complete', action='store_true')
     args = parser.parse_args()
     if args.auth_file.stat().st_mode & 0o077:
         raise ValueError('Native grading credentials must be owner-only')
@@ -41,7 +43,9 @@ def main():
     os.environ['TMPDIR'] = str(base / 'runs/scorer_runtime_v5/tmp')
     runtime = base / 'runs/scorer_runtime_v5'
     (runtime / 'tmp').mkdir(parents=True, exist_ok=True)
-    lock = (base / 'runs/checkpoint_scorer_worker_v6.lock').open('a+')
+    args.out.mkdir(parents=True, exist_ok=True)
+    lock_path = args.out / 'scorer.lock' if args.models else base / 'runs/checkpoint_scorer_worker_v6.lock'
+    lock = lock_path.open('a+')
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     import score_current_checkpoints as scorer
     import pixel.paper_judge_v3 as grader
@@ -122,6 +126,10 @@ def main():
     sys.argv = [scorer.__file__, '--judge-model', 'GPT-5.6-Sol',
                 '--canary-dir', str(base / 'runs/paper_judge_two_image_canary_v3'),
                 '--scope', 'checkpoints', '--workers', str(args.workers), '--out', str(output)]
+    if args.models:
+        sys.argv += ['--models', *args.models]
+    if args.exit_when_complete:
+        sys.argv += ['--exit-when-complete']
     scorer.main()
 
 

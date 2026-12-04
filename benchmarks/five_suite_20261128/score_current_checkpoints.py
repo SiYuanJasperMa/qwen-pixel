@@ -57,7 +57,10 @@ def current_models(base):
 def main():
     p=argparse.ArgumentParser();p.add_argument('--judge-model',required=True);p.add_argument('--canary-dir',type=Path,required=True)
     p.add_argument('--scope',choices=['editval','formal','checkpoints'],default='editval');p.add_argument('--workers',type=int,default=16)
-    p.add_argument('--out',type=Path,required=True);args=p.parse_args()
+    p.add_argument('--out',type=Path,required=True)
+    p.add_argument('--models',nargs='+')
+    p.add_argument('--exit-when-complete',action='store_true')
+    args=p.parse_args()
     deadline=time.time()+7200
     while not(args.canary_dir/'passed.json').exists():
         if time.time()>deadline:raise TimeoutError('Judge canary did not pass; scoring was not started')
@@ -102,7 +105,7 @@ def main():
     while True:
         suites=['editval'] if args.scope in('editval','checkpoints') else ['magicbrush','emu_edit','gedit','pie_bench','imgedit']
         if args.scope=='checkpoints':
-            models=current_models(BASE)
+            models=args.models or current_models(BASE)
         pending=[];summary={'updated':time.time(),**identity,'suites':{}}
         for suite in suites:
             source=BASE/('inputs/editval200_v1/tasks.jsonl' if suite=='editval' else 'inputs/imgedit_singleturn/tasks.jsonl' if suite=='imgedit' else f'inputs/{suite}_test/tasks.jsonl')
@@ -139,6 +142,12 @@ def main():
                     'overall_pass_rate':passes/len(tasks)if complete else None,
                     'final_comparison_ready':complete}
         write(args.out/'summary.json',summary)
+        if args.exit_when_complete and models and summary['suites'] and all(
+                entry.get('final_comparison_ready') is True
+                for suite in summary['suites'].values()
+                for entry in suite['models'].values()):
+            print(json.dumps({'SCORER_COMPLETE':True,'models':models}),flush=True)
+            return
         if pending:
             with ThreadPoolExecutor(max_workers=args.workers)as pool:
                 for future in as_completed([pool.submit(score,*row)for row in pending]):future.result()

@@ -21,6 +21,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--workers', type=int, default=4)
+    parser.add_argument('--enable-xet', action='store_true')
     args = parser.parse_args()
     for directory in (args.output, args.runtime):
         if not str(directory.resolve()).startswith('/mnt/bn/'):
@@ -32,7 +33,7 @@ def main():
         directory.mkdir(exist_ok=True)
         os.environ[name] = str(directory)
     os.environ['HF_ENDPOINT'] = 'https://hf-mirror.com'
-    os.environ['HF_HUB_DISABLE_XET'] = '1'
+    os.environ['HF_HUB_DISABLE_XET'] = '0' if args.enable_xet else '1'
     os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
     from huggingface_hub import HfApi, snapshot_download
     api = HfApi(endpoint='https://hf-mirror.com')
@@ -44,6 +45,7 @@ def main():
     expected_hashes = {s.rfilename: s.lfs.sha256 for s in info.siblings if s.lfs}
     state = {'model_id': args.model_id, 'revision': info.sha,
              'stage': 'downloading', 'started_at': time.time(),
+             'transport': 'native_xet' if args.enable_xet else 'http',
              'expected_bytes': sum(n for n in expected.values() if n is not None)}
     stop = threading.Event()
 

@@ -53,6 +53,8 @@ def collect(base):
         and j.get('control_plane')=='cn' and j.get('status_is_current_query') is True),{})
     if resource.get('status') in ('stopped','failed') and phase!='updates_complete':
         phase='interrupted'
+    if plan.get('status')=='paused_by_user':
+        phase='paused_by_user'
     metrics=[]
     path=folder/'metrics.jsonl'
     if path.exists():

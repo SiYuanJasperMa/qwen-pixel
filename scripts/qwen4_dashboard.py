@@ -1,0 +1,57 @@
+"""Public Qwen4 progress, with no model calls and no private paths."""
+import json
+from pathlib import Path
+
+
+def read(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def collect(base):
+    runs = Path(base) / 'runs'
+    plan = read(runs / 'QWEN4_PHASE_PLAN_20261204.json')
+    if not plan:
+        return {}
+    model = runs / plan['model_directory']
+    shards = list(model.glob('model-*.safetensors'))
+    download = read(runs / plan['download_runtime'] / 'download_state.json')
+    setup = read(runs / plan['runtime_setup_directory'] / 'setup_state.json')
+    campaign = read(runs / plan.get('campaign_state', 'qwen4_campaign_v1/state.json'))
+    zero = read(runs / plan.get('zero_shot_output', 'editval200_v1/Qwen4-35B-A3B-ZeroShot') / 'generation_summary.json')
+    trained = read(runs / plan.get('sft_evaluation_output', 'editval200_v1/SFT-Qwen4-35B-A3B-native-e1.00-step2515') / 'generation_summary.json')
+    training = runs / plan.get('sft_output', 'qwen4_full_sft_v1/train')
+    state = read(training / 'state.json')
+    metrics = training / 'metrics.jsonl'
+    curve = []
+    if metrics.exists():
+        raw = metrics.read_text()
+        lines = raw.splitlines() if raw.endswith('\n') else raw.splitlines()[:-1]
+        curve = [[m['dataset_passes'], m['loss']] for line in lines if line.strip()
+                 for m in [json.loads(line)]]
+    scores = read(runs / plan.get('scores_output', 'paper_checkpoint_scores_qwen4_v1') / 'summary.json')
+    quality = scores.get('suites', {}).get('editval', {}).get('models', {})
+    gradient = read(training / 'gradient_check.json')
+    return {'model_id': plan['model_id'], 'model_revision': plan['model_revision'],
+        'training_job': plan['training_job'], 'gpu_count': plan['gpu_count'],
+        'status': campaign.get('stage', plan['status']),
+        'backend': plan.get('evaluation_backend', 'transformers'),
+        'download_stage': download.get('stage'),
+        'downloaded_weight_bytes': sum(p.stat().st_size for p in shards),
+        'downloaded_shards': len(shards), 'total_shards': 33,
+        'expected_model_bytes': plan['storage']['model_bytes'],
+        'model_snapshot_verified': bool(read(model / 'model_snapshot_complete.json')),
+        'runtime_stage': setup.get('stage'), 'runtime_versions': setup.get('versions'),
+        'zero_shot': {'generated': zero.get('recorded', 0), 'scheduled': 200,
+                      'quality': quality.get('Qwen4-35B-A3B-ZeroShot', {})},
+        'sft_evaluation': {'generated': trained.get('recorded', 0), 'scheduled': 200,
+                          'quality': quality.get('SFT-Qwen4-35B-A3B-native-e1.00-step2515', {})},
+        'sft': {'step': state.get('step', 0), 'dataset_passes': state.get('dataset_passes', 0),
+                'loss': state.get('loss'), 'rows': 20120, 'planned_epochs': 1,
+                'expected_updates': 2515, 'loss_curve': curve,
+                'full_parameter_update_verified': gradient.get('optimizer_step_applied') is True
+                    and gradient.get('vision_master_delta_l1', 0) > 0
+                    and gradient.get('language_master_delta_l1', 0) > 0},
+        'code_commit': plan.get('code_commit'), 'rl_paused': True}

@@ -399,6 +399,9 @@ def collect():
     rl_spec=importlib.util.spec_from_file_location('full_rl_dashboard',Path(__file__).with_name('full_rl_dashboard.py'))
     rl_module=importlib.util.module_from_spec(rl_spec);rl_spec.loader.exec_module(rl_module)
     core['full_rl27']=rl_module.collect(base)
+    qwen4_spec=importlib.util.spec_from_file_location('qwen4_dashboard',Path(__file__).with_name('qwen4_dashboard.py'))
+    qwen4_module=importlib.util.module_from_spec(qwen4_spec);qwen4_spec.loader.exec_module(qwen4_module)
+    core['qwen4']=qwen4_module.collect(base)
     full_name = full_pointer.get('run_name', 'full_sft27_native_fsdp8_v1')
     full_dir = base / 'runs' / full_name / 'train'
     sources = full_sft_sources(base, full_pointer)

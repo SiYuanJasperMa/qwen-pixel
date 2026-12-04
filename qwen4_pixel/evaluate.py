@@ -101,7 +101,9 @@ def main():
                 'decode_policy': 'deterministic greedy', 'temperature': 0,
                 'max_new_tokens': 6144, 'max_model_len': 16384,
                 'image_max_pixels': 262144, 'transformers_version': transformers.__version__,
-                'tensor_parallel': args.tensor_parallel, 'script_sha256': sha(__file__)}
+                'tensor_parallel': args.tensor_parallel if args.backend == 'vllm' else None,
+                'placement_strategy': 'tensor_parallel' if args.backend == 'vllm' else 'balanced_model_parallel',
+                'visible_gpu_count': len(args.gpu.split(',')), 'script_sha256': sha(__file__)}
     write(args.output / 'eval_run.json', identity)
     if args.backend == 'transformers':
         engine = NativeEngine(args.model, processor)
@@ -151,7 +153,9 @@ def main():
                 'native_input_sha256': sha(task['image']),
                 'unexpanded_prompt_token_ids': token_ids})
             write(case / 'call_started.json', {'at': time.time(), 'calls': 1})
-        responses = engine.generate(prompts, sampling, use_tqdm=False)
+        submitted = prompts if args.backend == 'transformers' else [
+            {k: p[k] for k in ['prompt_token_ids','multi_modal_data']} for p in prompts]
+        responses = engine.generate(submitted, sampling, use_tqdm=False)
         for task, native, response in zip(group, natives, responses):
             case = args.output / 'cases' / task['id']
             if len(response.outputs) != 1:
