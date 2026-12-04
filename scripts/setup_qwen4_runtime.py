@@ -38,7 +38,7 @@ def main():
     env.update(PYTHONDONTWRITEBYTECODE='1', DS_BUILD_OPS='0',
                HF_ENDPOINT='https://hf-mirror.com')
     try:
-        subprocess.run([args.base_python, '-m', 'venv', str(args.environment)],
+        subprocess.run([args.base_python, '-m', 'venv', '--without-pip', str(args.environment)],
                        env=env, check=True)
         py = str(args.environment / 'bin/python')
         packages = next((args.environment / 'lib').glob('python*/site-packages'))
