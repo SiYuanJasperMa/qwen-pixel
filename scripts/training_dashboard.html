@@ -68,9 +68,10 @@ render = function(){
   }
   if(rl.monitor_reward_only){
     const lr=rl.latest_reward||{},n=rl.observed_optimizer_updates||0;
-    const state=rl.started?'训练中':rl.phase==='failed'?'启动失败，需核查':rl.loaded_ranks===8&&rl.complete_reward_groups>0?'首个更新核验中':rl.phase==='loading'?'全参数加载中':rl.diagnostic_handoff?'准备加载':'等待奖励预检';
+    const state=rl.phase==='interrupted'?'训练已中断':rl.phase==='updates_complete'?'更新已完成':rl.phase==='failed'?'进程失败，需核查':rl.phase==='training'?'训练中':rl.started?'进程状态待核查':rl.loaded_ranks===8&&rl.complete_reward_groups>0?'首个更新核验中':rl.phase==='loading'?'全参数加载中':rl.diagnostic_handoff?'准备加载':'等待奖励预检';
     $('cards').innerHTML=[['27B 全参数 RL',state,'8 × H20 · '+esc(rl.training_job||'311e73228b27bad7')],['有效 GRPO 更新',fmt(n)+' / 100','仅统计实际 optimizer 更新'],['最新完整组 reward',lr.reward_mean==null?'未产生':lr.reward_mean.toFixed(3),'完整分组 '+fmt(rl.complete_reward_groups)+' · 待核验 '+fmt(rl.pending_reward_groups)],['RL 训练任务池','8,618','7,466 张原图 · source-only']].map(x=>`<article class="card"><div class="label">${x[0]}</div><div class="big">${x[1]}</div><div class="small">${x[2]}</div></article>`).join('');
     $('training-priority').textContent='当前只做27B全参数RL：311e73228b27bad7上的8张H20。初始化完整一轮SFT checkpoint-2515；新增checkpoint评测已暂停，历史结果保留。';
+    if(rl.phase==='interrupted')$('training-priority').textContent='27B 全参数 RL 已中断：资源 Job '+esc(rl.training_job)+' 于 '+clock(rl.resource_completed_at)+' 停止，当前训练卡数 '+fmt(rl.active_training_gpus)+'。中断前 '+fmt(n)+' 次实际更新，完整权重同步已确认至 '+fmt(rl.latest_synced_policy_version)+' 次；停止触发原因尚未确认。保留全部历史记录，当前不跑验证评测。';
     $('rl-updates').textContent=state+' · '+fmt(n)+' / 100 次已观察更新';
     $('rl').querySelectorAll('article p')[0].textContent='实际模型加载 '+fmt(rl.loaded_ranks)+'/8 ranks；首更新视觉/语言检查 '+(rl.verified_full_update_canary?'已通过':'待完成')+'。完整奖励组 '+fmt(rl.complete_reward_groups)+'，待核验组 '+fmt(rl.pending_reward_groups)+'。';
     $('rl').querySelectorAll('article p')[1].textContent='group8 · temperature0.8 · lr1e-6 · KL0.01。奖励 = 0.05格式 + 0.05产图 + 0.55指令门控连续效果 + 0.35严格成功。当前不跑验证评测。';
@@ -79,6 +80,7 @@ render = function(){
     chart('rl-components',[{name:'连续效果',points:rc.mean_effect_reward||[]},{name:'严格成功',points:rc.mean_strict_success_reward||[]},{name:'格式',points:rc.mean_format_reward||[]},{name:'产图',points:rc.mean_execution_reward||[]}],'rollout分组','reward',1);
     chart('rl-diagnostic',[{name:'启动预检reward',points:rl.diagnostic_reward_curve||[]}],'预检分组','reward',1);
     $('rl-reward-note').textContent='每组8个候选，完整奖励才画均值；同分组可以有reward记录但不产生有效更新。Reward变化仅反映训练任务，模型效果需独立评测。最新完整组 '+clock(lr.recorded_at)+'。';
+    if(rl.reward_totals?.candidates){const t=rl.reward_totals;$('rl-reward-note').textContent+=' 完整组累计 '+fmt(t.candidates)+' 个候选，平均 reward '+t.reward_mean.toFixed(3)+'，产图 '+fmt(t.valid_outputs)+'/'+fmt(t.candidates)+'，严格通过 '+fmt(t.strict_successes)+'/'+fmt(t.candidates)+'。';}
     $('rl-diagnostic-note').textContent='启动预检已观察 '+fmt(rl.diagnostic?.completed_groups)+' 组，非零完整信号 '+fmt(rl.diagnostic?.eligible_groups)+' 组，待核验排除 '+fmt(rl.diagnostic?.pending_groups)+' 组。此曲线不表示RL参数已更新。';
   }
   if(rl.evaluations?.length)$('rl').querySelectorAll('article p')[1].textContent+=' checkpoint验证：'+rl.evaluations.map(r=>'update '+fmt(r.optimizer_updates)+'，生成 '+fmt(r.generated)+' / 200，完整判定 '+(r.completed==null?'待核验':fmt(r.completed))+' / 200，通过率 '+rate(r.overall_pass_rate)).join('；')+'。';
