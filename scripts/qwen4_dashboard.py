@@ -1,4 +1,5 @@
 """Public Qwen4 progress, with no model calls and no private paths."""
+import hashlib
 import json
 from pathlib import Path
 
@@ -54,6 +55,20 @@ def collect(base):
     if execution_complete:
         status = 'zero_shot_scored' if zero_quality.get('final_comparison_ready') else 'zero_shot_scoring'
     gradient = read(training / 'gradient_check.json')
+    audit_config = plan['sft'].get('input_budget_audit', {})
+    audit_folder = runs / audit_config.get('output', '__missing__')
+    audit = read(audit_folder / 'summary.json')
+    audit_receipt = read(runs / audit_config.get('verified_receipt', '__missing__'))
+    audit_summary = audit_folder / 'summary.json'
+    audit_verified = bool(
+        audit_summary.is_file()
+        and audit_receipt.get('input_budget_passed') is True
+        and audit.get('full_dataset_checked') is True
+        and audit.get('data_sha256') == plan['sft']['data_sha256']
+        and audit.get('model_revision') == plan['model_revision']
+        and audit.get('recorded') == plan['sft']['rows']
+        and hashlib.sha256(audit_summary.read_bytes()).hexdigest()
+            == audit_receipt.get('summary_sha256'))
     return {'model_id': plan['model_id'], 'model_revision': plan['model_revision'],
         'training_job': plan['training_job'], 'gpu_count': plan['gpu_count'],
         'gpu_model': plan.get('gpu_model'),
@@ -74,12 +89,21 @@ def collect(base):
                       'execution_complete': execution_complete,
                       'produced_images': zero.get('statuses', {}).get('generated_pending_score'),
                       'quality': zero_quality},
-        'sft_evaluation': {'generated': trained.get('recorded', 0), 'scheduled': 200,
+        'sft_evaluation': {'generated': trained.get('recorded'), 'scheduled': 200,
                           'quality': quality.get('SFT-Qwen4-35B-A3B-native-e1.00-step2515', {})},
-        'sft': {'step': state.get('step', 0), 'dataset_passes': state.get('dataset_passes', 0),
+        'sft': {'step': state.get('step'), 'dataset_passes': state.get('dataset_passes'),
                 'execution_status': plan['sft'].get('execution_status'),
                 'loss': state.get('loss'), 'rows': 20120, 'planned_epochs': 1,
                 'expected_updates': 2515, 'loss_curve': curve,
+                'input_budget': {
+                    'verified': audit_verified,
+                    'rows': audit.get('recorded') if audit_verified else None,
+                    'context_tokens_max': audit.get('context_tokens', {}).get('max') if audit_verified else None,
+                    'context_limit': audit.get('context_limit') if audit_verified else None,
+                    'assistant_tokens_max': audit.get('assistant_tokens', {}).get('max') if audit_verified else None,
+                    'actor_output_limit': audit.get('actor_output_limit') if audit_verified else None,
+                    'scope': 'CPU native encoding, prefix, labels and length budgets',
+                    'training_launched': audit.get('training_launched') if audit_verified else None},
                 'full_parameter_update_verified': gradient.get('optimizer_step_applied') is True
                     and gradient.get('vision_master_delta_l1', 0) > 0
                     and gradient.get('language_master_delta_l1', 0) > 0},
