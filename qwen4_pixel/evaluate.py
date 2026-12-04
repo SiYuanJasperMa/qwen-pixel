@@ -19,9 +19,10 @@ class NativeEngine:
         from transformers import AutoModelForImageTextToText
         self.processor = processor
         self.processor.tokenizer.padding_side = 'left'
+        # Transformers 5.26 kernelizes from the Hub by default; keep built-in layers.
         self.model = AutoModelForImageTextToText.from_pretrained(
             model_path, trust_remote_code=True, dtype=torch.bfloat16,
-            device_map='balanced', attn_implementation='sdpa')
+            device_map='balanced', attn_implementation='sdpa', use_kernels=False)
         self.model.eval()
         self.device = self.model.get_input_embeddings().weight.device
 

@@ -79,6 +79,7 @@ def main():
     p.add_argument('--warmup-steps', type=int, default=76)
     p.add_argument('--max-seq-len', type=int, default=8192)
     p.add_argument('--save-quarter', action='store_true')
+    p.add_argument('--limit-steps', type=int, default=0)
     args = p.parse_args()
     authorization(args.project, 'sft')
     configure(args.runtime)
@@ -97,7 +98,8 @@ def main():
     if len(rows) != 20120 or any('messages' in r for r in rows):
         raise ValueError('Expected the unchanged 20,120 source-only observation rows')
     torch.cuda.set_device(local)
-    torch.set_num_threads(8)
+    # torchrun defaults to one intra-op thread per rank; the CPU optimizer needs more.
+    torch.set_num_threads(int(os.environ.get('OMP_NUM_THREADS', '1')))
     deepspeed.init_distributed('nccl', timeout=timedelta(seconds=7200))
     io_group = dist.new_group(backend='gloo', timeout=timedelta(seconds=7200))
     if rank == 0:
@@ -109,15 +111,15 @@ def main():
     torch.manual_seed(42)
     processor = AutoProcessor.from_pretrained(args.model, trust_remote_code=True)
     processor.image_processor.size = {'shortest_edge': 262144, 'longest_edge': 262144}
+    # The pod's CUDA 12.1 toolkit cannot build DeepSpeed's CPUAdam for the CUDA 13
+    # build of torch, so the fused torch kernel applies the same AdamW update.
+    betas, eps, weight_decay = [.9, .999], 1e-8, .01
     ds_config = {
         'train_batch_size': 8, 'train_micro_batch_size_per_gpu': 1,
         'gradient_accumulation_steps': 1, 'gradient_clipping': 1.,
         'bf16': {'enabled': True},
-        'optimizer': {'type': 'Adam', 'params': {'lr': args.lr, 'betas': [.9, .999],
-                      'eps': 1e-8, 'weight_decay': .01}},
         'zero_optimization': {'stage': 3,
             'offload_optimizer': {'device': 'cpu', 'pin_memory': False},
-            'offload_param': {'device': 'cpu', 'pin_memory': False},
             'reduce_bucket_size': 33554432, 'stage3_prefetch_bucket_size': 33554432,
             'stage3_param_persistence_threshold': 10000,
             'stage3_gather_16bit_weights_on_model_save': True},
@@ -125,32 +127,46 @@ def main():
     ds_context = HfDeepSpeedConfig(ds_config)
     model = AutoModelForImageTextToText.from_pretrained(
         args.model, trust_remote_code=True, dtype=torch.bfloat16,
-        attn_implementation='sdpa')
+        attn_implementation='sdpa', use_kernels=False)
     model.requires_grad_(True)
     model.config.use_cache = False
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
     named = list(model.named_parameters())
-    total = sum(getattr(parameter, 'ds_numel', parameter.numel()) for _, parameter in named)
-    visual = [(n, v) for n, v in named if 'visual' in n or 'vision' in n]
-    language = [(n, v) for n, v in named if 'visual' not in n and 'vision' not in n]
-    if not visual or any(not v.requires_grad for _, v in named):
+    # The n-gram hash table is one 41 GB parameter whose dense gradient would not
+    # fit beside its gathered weight, so every other parameter stays trainable.
+    frozen = [n for n, v in named if n.endswith('ple.ple_embedding.ngram_embedding.weight')]
+    if len(frozen) != 1:
+        raise ValueError('Expected exactly one n-gram embedding table')
+    for name in frozen:
+        model.get_parameter(name).requires_grad_(False)
+    trainable = [(n, v) for n, v in named if v.requires_grad]
+    total = sum(getattr(parameter, 'ds_numel', parameter.numel()) for _, parameter in trainable)
+    visual = [(n, v) for n, v in trainable if 'visual' in n or 'vision' in n]
+    language = [(n, v) for n, v in trainable if 'visual' not in n and 'vision' not in n]
+    if not visual or not language:
         raise ValueError('Full language and vision parameter scope required')
     if any('lora' in n.lower() for n, _ in named):
         raise ValueError('Full SFT must not contain adapters')
-    engine, optimizer, _, _ = deepspeed.initialize(
-        model=model, model_parameters=[v for _, v in named], config=ds_config)
+    basic = torch.optim.AdamW([v for _, v in trainable], lr=args.lr, betas=betas,
+                              eps=eps, weight_decay=weight_decay, fused=True)
+    engine, optimizer, _, _ = deepspeed.initialize(model=model, optimizer=basic, config=ds_config)
     identity = {'model': args.model, 'method': 'full_parameter_sft',
         'dataset_rows': len(rows), 'data_sha256': args.expected_data_sha256,
-        'trainable_parameters': total, 'all_parameters_trainable': True,
+        'trainable_parameters': total, 'all_parameters_trainable': False,
+        'frozen_parameters': frozen,
+        'frozen_reason': 'n-gram hash table: dense gradient cannot fit beside its gathered weight',
         'includes_vision': True, 'initialized_from_adapter': False,
         'world_size': world, 'planned_epochs': 1, 'global_batch': 8,
         'assistant_only_loss': True, 'native_encoder': 'Qwen4 reference token IDs',
         'reasoning_effort': 'off', 'image_max_pixels': 262144,
         'max_seq_len': args.max_seq_len, 'lr': args.lr, 'warmup_steps': args.warmup_steps,
-        'optimizer': 'CPU AdamW, FP32 master/state, ZeRO-3 CPU offload',
+        'betas': betas, 'eps': eps, 'weight_decay': weight_decay,
+        'optimizer': 'torch.optim.AdamW(fused=True) on CPU, FP32 master/state, ZeRO-3 optimizer offload',
+        'parameter_offload': False, 'cpu_threads_per_rank': torch.get_num_threads(),
         'deepspeed': deepspeed.__version__, 'torch': str(torch.__version__),
         'trainer_sha256': sha(__file__), 'checkpoint_optimizer_state': False,
-        'mtp_speculative_decoding': False, 'ready_at': time.time()}
+        'mtp_speculative_decoding': False, 'limit_steps': args.limit_steps or None,
+        'ready_at': time.time()}
     write(args.output / f'model_ready_rank{rank}.json', identity)
     # Inspect small local FP32 master partitions; never gather a whole n-gram table.
     probes = {}
@@ -161,6 +177,9 @@ def main():
     order = list(range(len(rows)))
     random.shuffle(order)
     target_steps = len(rows) // world
+    if args.limit_steps:
+        # A labelled smoke run stops early and still exports its last checkpoint.
+        target_steps = min(target_steps, args.limit_steps)
     saves = {target_steps}
     if args.save_quarter:
         saves.add(math.ceil(target_steps * .25))
@@ -218,7 +237,7 @@ def main():
                    args.output, step, identity, rank, io_group)
     if rank == 0:
         write(args.output / 'summary.json', {**identity, 'optimizer_updates': target_steps,
-              'completed': True, 'completed_at': time.time()})
+              'completed': True, 'smoke': bool(args.limit_steps), 'completed_at': time.time()})
         log.close()
     dist.destroy_process_group()
 
