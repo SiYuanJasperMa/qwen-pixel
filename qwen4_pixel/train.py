@@ -229,6 +229,8 @@ def main():
             metric = {'step': step, 'dataset_passes': step * 8 / len(rows),
                       'loss': float(stats[0] / world), 'supervised_tokens': int(stats[1]),
                       'lr': lr, 'elapsed_seconds': time.time() - started,
+                      'peak_gpu_gb': round(torch.cuda.max_memory_allocated() / 1e9, 1),
+                      'reserved_gpu_gb': round(torch.cuda.max_memory_reserved() / 1e9, 1),
                       'optimizer_step_applied': True, 'recorded_at': time.time()}
             log.write(json.dumps(metric) + '\n')
             write(args.output / 'state.json', metric)
