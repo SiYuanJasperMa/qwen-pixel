@@ -1,0 +1,80 @@
+"""Build an isolated official Qwen4 runtime without editing existing packages."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--environment', type=Path, required=True)
+    p.add_argument('--base-python', required=True)
+    p.add_argument('--base-packages', type=Path, required=True)
+    p.add_argument('--runtime', type=Path, required=True)
+    args = p.parse_args()
+    if not all(str(d.resolve()).startswith('/mnt/bn/') for d in
+               [args.environment, args.runtime, args.base_packages]):
+        raise ValueError('Environment and cache must use cloud storage')
+    if args.environment.exists():
+        raise ValueError('Fresh isolated environment required')
+    args.runtime.mkdir(parents=True, exist_ok=True)
+    state = {'stage': 'creating_environment', 'started_at': time.time(),
+             'environment': str(args.environment), 'shared_packages_edited': False}
+
+    def save():
+        state['updated_at'] = time.time()
+        (args.runtime / 'setup_state.json').write_text(json.dumps(state, indent=2) + '\n')
+
+    save()
+    env = os.environ.copy()
+    for key, name in [('TMPDIR', 'tmp'), ('HF_HOME', 'hf'),
+                      ('TORCH_EXTENSIONS_DIR', 'torch_extensions'),
+                      ('TRITON_CACHE_DIR', 'triton')]:
+        directory = args.runtime / name
+        directory.mkdir(exist_ok=True)
+        env[key] = str(directory)
+    env.update(PYTHONDONTWRITEBYTECODE='1', DS_BUILD_OPS='0',
+               HF_ENDPOINT='https://hf-mirror.com')
+    try:
+        subprocess.run([args.base_python, '-m', 'venv', str(args.environment)],
+                       env=env, check=True)
+        py = str(args.environment / 'bin/python')
+        packages = next((args.environment / 'lib').glob('python*/site-packages'))
+        # New wheels take precedence. Existing wheels are a read-only fallback
+        # to avoid copying the old CUDA environment merely to reuse dependencies.
+        (packages / 'existing_runtime_readonly.pth').write_text(str(args.base_packages) + '\n')
+        state['stage'] = 'installing_official_releases'
+        save()
+        subprocess.run([py, '-m', 'pip', 'install', '--upgrade', '--no-cache-dir',
+                        '--no-build-isolation', 'transformers==5.26.0',
+                        'vllm==0.34.0', 'deepspeed==0.20.2', 'tiktoken'],
+                       env=env, check=True)
+        state['stage'] = 'verifying_architecture'
+        save()
+        probe = (
+            'import json,transformers,vllm,torch,deepspeed; '
+            'from transformers import Qwen4MoeForConditionalGeneration; '
+            'from vllm.model_executor.models import ModelRegistry; '
+            'assert "Qwen4MoeForConditionalGeneration" in ModelRegistry.get_supported_archs(); '
+            'print(json.dumps({"transformers":transformers.__version__, '
+            '"vllm":vllm.__version__,"torch":str(torch.__version__), '
+            '"deepspeed":deepspeed.__version__,"architecture":"qwen4_moe"}))'
+        )
+        result = subprocess.run([py, '-c', probe], env=env, check=True,
+                                stdout=subprocess.PIPE, text=True)
+        # Some imports also emit informational lines; the probe JSON is last.
+        identity = json.loads(result.stdout.strip().splitlines()[-1])
+        state.update(stage='complete', versions=identity, completed_at=time.time())
+        save()
+        print(json.dumps(state), flush=True)
+    except Exception as exc:
+        state.update(stage='failed', error_type=type(exc).__name__,
+                     error=str(exc)[:1000], ended_at=time.time())
+        save()
+        raise
+
+
+if __name__ == '__main__':
+    main()
