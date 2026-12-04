@@ -68,7 +68,7 @@ def extract_layer(archive, root, workers):
         # Parents exist before any file is written, so directory creation also runs in parallel.
         wanted = {p for folder in folders for p in [folder] + list(folder.parents)}
         wanted = {p for p in wanted if p == root or root in p.parents}
-        deepest = max(len(p.relative_to(root).parts) for p in wanted)
+        deepest = max((len(p.relative_to(root).parts) for p in wanted), default=0)
         for depth in range(1, deepest + 1):
             level = [p for p in wanted if len(p.relative_to(root).parts) == depth]
             list(pool.map(lambda p: p.mkdir(exist_ok=True), level))
