@@ -90,12 +90,15 @@ render = function(){
     const stage=q.runtime_stage==='failed'?'运行环境待修复':stageNames[q.status]||'准备中';
     const before=q.zero_shot?.quality||{},after=q.sft_evaluation?.quality||{};
     const budget=q.sft.input_budget||{},deferred=q.sft.execution_status==='deferred_by_user_inference_first';
-    const gpuLabel=q.gpu_resource_state==='resource_job_stopped'?'原8卡资源 Job 已停止':fmt(q.gpu_count)+' × '+esc((q.gpu_model||'GPU').replace('NVIDIA ','').replace('-SXM4-80GB',''));
+    const idle=q.idle_gpu_candidate||{};
+    const gpuLabel=idle.verified?'已确认空闲 H20 × '+fmt(idle.count):idle.found?'候选8卡需重新核查':q.gpu_resource_state==='resource_job_stopped'?'原8卡资源 Job 已停止':fmt(q.gpu_count)+' × '+esc((q.gpu_model||'GPU').replace('NVIDIA ','').replace('-SXM4-80GB',''));
     $('research-focus').textContent='Qwen4 · Zero-shot 验证结果与 SFT 准备';
     $('cards').innerHTML=[['Qwen4-35B-A3B',stage,gpuLabel],['Zero-shot 严格成功',before.final_comparison_ready?rate(before.overall_pass_rate):fmt(q.zero_shot.generated)+' / 200',before.final_comparison_ready?fmt(before.image_pass)+' / 200 · 产图 '+fmt(q.zero_shot.produced_images)+' / 200':'已提交 '+fmt(q.zero_shot.submitted)+' 题 · 执行与评分进行中'],['一轮 SFT',deferred?'暂缓':q.sft.step==null?'未启动':fmt(q.sft.step)+' / 2,515',deferred?'按当前优先级尚未启动':q.sft.loss==null?'训练 loss 尚无记录':'最新 loss '+q.sft.loss.toFixed(4)],['训练输入检查',budget.verified?fmt(budget.rows)+' 条':'待核验',budget.verified?'原生编码、监督标签与长度预算通过':'完整检查尚未验收']].map(x=>`<article class="card"><div class="label">${x[0]}</div><div class="big">${x[1]}</div><div class="small">${x[2]}</div></article>`).join('');
     $('training-priority').textContent=(before.final_comparison_ready?'Qwen4 的 vLLM zero-shot 推理与图像评分已完成。':'当前推进 Qwen4 的 vLLM zero-shot。')+(deferred?'SFT 暂缓，':'SFT 状态见下方，')+'RL 暂停。'+fmt(q.downloaded_shards)+' / 33 个模型分片已下载'+(q.model_snapshot_verified?'并校验。':'，校验待完成。');
     if(q.gpu_resource_state==='occupied_by_pixelworld')$('training-priority').textContent+=' 这8张H20当前由PixelWorld MiniMax-H3推理占用；Qwen4等待空闲，尚未进入GPU评测或训练。';
     if(q.gpu_resource_state==='resource_job_stopped')$('training-priority').textContent+=' 原 GPU 资源 Job 已停止，当前可用8卡资源尚未确认。网页发布已转到 CPU。';
+    if(idle.verified)$('training-priority').textContent+=' 已实查一组 H20×8 空闲。'+(deferred?'SFT 按当前计划仍暂缓。':'SFT 执行状态见下方。')+' 新机器原生CUDA查询超时，模型运行尚未验证。';
+    else if(idle.found)$('training-priority').textContent+=' 曾发现一组空闲H20×8，当前需重新核查，模型运行尚未验证。';
     $('sft-note').textContent=(q.sft.step==null?'Qwen4 SFT 尚未启动，暂无训练 loss 和参数更新记录。':'Qwen4 SFT 已有实际更新记录。')+'验证使用冻结 EditVal-200，每题只看原图与指令，单次 greedy 输出，最多 6,144 tokens。';
     if(budget.verified)$('sft-note').textContent+=' '+fmt(budget.rows)+' 条训练数据已完成 CPU 输入检查：最长上下文 '+fmt(budget.context_tokens_max)+' / '+fmt(budget.context_limit)+' tokens，最长监督答案 '+fmt(budget.assistant_tokens_max)+' / '+fmt(budget.actor_output_limit)+' tokens；数据保持不变。';
     let prep=$('cpu-preparation');

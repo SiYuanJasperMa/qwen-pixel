@@ -1,6 +1,7 @@
 """Public Qwen4 progress, with no model calls and no private paths."""
 import hashlib
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -16,6 +17,20 @@ def collect(base):
     plan = read(runs / 'QWEN4_PHASE_PLAN_20261204.json')
     if not plan:
         return {}
+    inventory = plan.get('gpu_resource_inventory', {})
+    idle_file = runs / inventory.get('idle_candidate_resource', '__missing__')
+    idle = read(idle_file)
+    idle_bound = bool(idle_file.is_file()
+        and hashlib.sha256(idle_file.read_bytes()).hexdigest() == inventory.get('idle_candidate_sha256')
+        and idle.get('control_plane') == plan['control_plane']
+        and idle.get('verified_idle_gpu_count') == 8
+        and len(idle.get('gpu_rows', [])) == 8
+        and all(row.get('memory_used_mib') == row.get('utilization_percent') == 0 for row in idle['gpu_rows'])
+        and idle.get('gpu_process_query', {}).get('exit_code') == 0
+        and not idle.get('gpu_process_query', {}).get('output', '').strip())
+    idle_age = ((datetime.now(timezone.utc) - datetime.fromisoformat(idle['checked_at'].replace('Z', '+00:00))).total_seconds()
+                if idle_bound else None)
+    idle_fresh = idle_bound and 0 <= idle_age <= 600
     model = runs / plan['model_directory']
     shards = list(model.glob('model-*.safetensors'))
     download = read(runs / plan['download_runtime'] / 'download_state.json')
@@ -161,6 +176,15 @@ def collect(base):
         'training_job': plan['training_job'], 'gpu_count': plan['gpu_count'],
         'gpu_model': plan.get('gpu_model'),
         'gpu_resource_state': plan.get('gpu_resource_state'),
+        'idle_gpu_candidate': {
+            'found': idle_bound, 'verified': idle_fresh,
+            'job_run_id': idle.get('job_run_id') if idle_bound else None,
+            'gpu_model': idle.get('gpu_model') if idle_bound else None,
+            'count': idle.get('verified_idle_gpu_count') if idle_fresh else None,
+            'checked_at': idle.get('checked_at') if idle_bound else None,
+            'native_CUDA_query_status': idle.get('native_CUDA_query_status') if idle_bound else None,
+            'native_model_ready_verified': idle.get('native_model_ready_verified') if idle_bound else None,
+            'installed_versions': idle.get('installed_package_metadata', {}).get('installed_versions') if idle_bound else None},
         'status': status,
         'backend': plan.get('evaluation_backend', 'transformers'),
         'download_stage': download.get('stage'),
