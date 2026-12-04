@@ -79,51 +79,66 @@ def main():
         return (digest(path) == item['lfs']['sha256'] if item.get('lfs') else
                 digest(path, 'sha1', True) == item['blobId'])
 
+    def pinned(name):
+        # Small files differ between mirrors. Keep the snapshot equal to the
+        # pinned HF revision; the mirror serves it when huggingface.co is
+        # unreachable, and answers 429 while its shared quota is exhausted.
+        relative = model_id + '/resolve/' + revision + '/' + name
+        for attempt in range(8):
+            for base in ['https://hf-mirror.com/', 'https://huggingface.co/']:
+                try:
+                    response = requests.get(base + relative, timeout=60)
+                except requests.ConnectionError:
+                    continue
+                if response.status_code == 200:
+                    return response.content
+            time.sleep(min(5 * 2 ** attempt, 60))
+        raise RuntimeError('Pinned small model file is unavailable: ' + name)
+
     def fetch(item):
         name = item['rfilename']
         path = args.output / name
-        reused = path.exists()
-        if reused:
-            if not valid(path, item):
-                raise ValueError('Existing model file differs from pinned HF content: ' + name)
-        else:
-            # Finish the first HTTP shard using the already verified range probe.
-            assembled = False
-            if name == 'model-00001-of-00033.safetensors' and args.first_shard_tail:
-                tail = args.first_shard_tail
-                candidates = list((args.output / '.cache/huggingface/download').glob(
-                    '*.' + item['lfs']['sha256'] + '.*.incomplete'))
-                candidate = next((x for x in candidates if x.stat().st_size == 3827302400), None)
-                if candidate and tail.stat().st_size == item['size'] - 3827302400:
-                    staging = args.runtime / 'assembled_first_shard.safetensors'
-                    shutil.copyfile(candidate, staging)
-                    with staging.open('ab') as out, tail.open('rb') as source:
-                        shutil.copyfileobj(source, out)
-                    if valid(staging, item):
-                        staging.replace(path)
-                        assembled = True
-            if not assembled:
-                other = ms_files[name]
-                model_file_download(model_id, name, revision=other['Revision'],
-                    local_dir=str(args.output), cache_dir=str(args.runtime / 'cache'),
-                    endpoint='https://www.modelscope.ai')
+        reused = path.is_file() and valid(path, item)
+        source = 'reused_hf' if reused else 'modelscope'
+        if not reused:
+            if path.exists() and name.endswith('.safetensors'):
+                raise ValueError('Existing model weight differs from pinned HF content: ' + name)
+            if not path.exists():
+                # Finish the first HTTP shard using the already verified range probe.
+                assembled = False
+                if name == 'model-00001-of-00033.safetensors' and args.first_shard_tail:
+                    tail = args.first_shard_tail
+                    candidates = list((args.output / '.cache/huggingface/download').glob(
+                        '*.' + item['lfs']['sha256'] + '.*.incomplete'))
+                    candidate = next((x for x in candidates if x.stat().st_size == 3827302400), None)
+                    if candidate and tail.stat().st_size == item['size'] - 3827302400:
+                        staging = args.runtime / 'assembled_first_shard.safetensors'
+                        shutil.copyfile(candidate, staging)
+                        with staging.open('ab') as out, tail.open('rb') as source_stream:
+                            shutil.copyfileobj(source_stream, out)
+                        if valid(staging, item):
+                            staging.replace(path)
+                            assembled = True
+                if not assembled:
+                    other = ms_files[name]
+                    model_file_download(model_id, name, revision=other['Revision'],
+                        local_dir=str(args.output), cache_dir=str(args.runtime / 'cache'),
+                        endpoint='https://www.modelscope.ai')
             if not valid(path, item):
                 if name.endswith('.safetensors'):
                     raise ValueError('ModelScope weight checksum mismatch: ' + name)
-                # Documentation differs between mirrors. Preserve it, and fetch
-                # the exact small HF file so the final snapshot remains pinned.
+                # Preserve the mirror copy, then restore the exact pinned file.
                 archive = args.runtime / 'modelscope_originals' / name
                 archive.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, archive)
-                url = 'https://huggingface.co/' + model_id + '/resolve/' + revision + '/' + name
-                response = requests.get(url, timeout=60)
-                response.raise_for_status()
-                path.write_bytes(response.content)
+                if not archive.exists():
+                    shutil.copy2(path, archive)
+                path.write_bytes(pinned(name))
+                source = 'hf_mirror'
                 if not valid(path, item):
                     raise ValueError('Pinned small model file checksum mismatch: ' + name)
         record = {'name': name, 'bytes': path.stat().st_size,
                   'sha256': item['lfs']['sha256'] if item.get('lfs') else digest(path),
-                  'source': 'reused_hf' if reused else 'modelscope',
+                  'source': source,
                   'modelscope_file_revision': ms_files[name]['Revision']}
         with lock:
             receipts[name] = record
