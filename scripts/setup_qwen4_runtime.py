@@ -14,6 +14,8 @@ def main():
     p.add_argument('--base-packages', type=Path, required=True)
     p.add_argument('--runtime', type=Path, required=True)
     p.add_argument('--uv', required=True)
+    p.add_argument('--mode', choices=['train', 'inference'], required=True)
+    p.add_argument('--vllm-spec')
     args = p.parse_args()
     if not all(str(d.resolve()).startswith('/mnt/bn/') for d in
                [args.environment, args.runtime, args.base_packages]):
@@ -49,21 +51,29 @@ def main():
         (packages / 'existing_runtime_readonly.pth').write_text(str(args.base_packages) + '\n')
         state['stage'] = 'installing_official_releases'
         save()
+        requirements = ['transformers==5.26.0', 'tiktoken']
+        if args.mode == 'train':
+            requirements.append('deepspeed==0.20.2')
+        elif args.vllm_spec:
+            requirements.append(args.vllm_spec)
+        else:
+            raise ValueError('Inference requires an explicitly pinned Qwen4-compatible vLLM build')
         subprocess.run([args.uv, 'pip', 'install', '--python', py, '--upgrade', '--no-cache',
-                        '--no-build-isolation', 'transformers==5.26.0',
-                        'vllm==0.34.0', 'deepspeed==0.20.2', 'tiktoken'],
+                        '--no-build-isolation', *requirements],
                        env=env, check=True)
         state['stage'] = 'verifying_architecture'
         save()
-        probe = (
-            'import json,transformers,vllm,torch,deepspeed; '
-            'from transformers import Qwen4MoeForConditionalGeneration; '
-            'from vllm.model_executor.models import ModelRegistry; '
-            'assert "Qwen4MoeForConditionalGeneration" in ModelRegistry.get_supported_archs(); '
-            'print(json.dumps({"transformers":transformers.__version__, '
-            '"vllm":vllm.__version__,"torch":str(torch.__version__), '
-            '"deepspeed":deepspeed.__version__,"architecture":"qwen4_moe"}))'
-        )
+        probe = ('import json,transformers,torch; '
+                 'from transformers import Qwen4MoeForConditionalGeneration; '
+                 'result={"transformers":transformers.__version__, '
+                 '"torch":str(torch.__version__),"architecture":"qwen4_moe"}; ')
+        if args.mode == 'train':
+            probe += 'import deepspeed; result["deepspeed"]=deepspeed.__version__; '
+        else:
+            probe += ('import vllm; from vllm.model_executor.models import ModelRegistry; '
+                      'assert "Qwen4MoeForConditionalGeneration" in ModelRegistry.get_supported_archs(); '
+                      'result["vllm"]=vllm.__version__; ')
+        probe += 'print(json.dumps(result))'
         result = subprocess.run([py, '-c', probe], env=env, check=True,
                                 stdout=subprocess.PIPE, text=True)
         # Some imports also emit informational lines; the probe JSON is last.

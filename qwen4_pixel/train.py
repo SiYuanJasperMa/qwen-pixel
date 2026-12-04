@@ -1,5 +1,6 @@
 """Fresh native Qwen4 full-parameter SFT with CPU Adam state offload."""
 import argparse
+from datetime import timedelta
 import json
 import math
 import os
@@ -14,14 +15,14 @@ sys.path.insert(0, str(CODE))
 from qwen4_pixel.io import authorization, configure, encode, sha, write
 
 
-def export(engine, processor, config, source, output, step, identity, rank):
+def export(engine, processor, config, source, output, step, identity, rank, io_group):
     from safetensors.torch import save_file
     import torch
     import torch.distributed as dist
     folder = output / f'checkpoint-{step}'
     if rank == 0:
         folder.mkdir(parents=True)
-    dist.barrier()
+    dist.barrier(group=io_group)
     weights = engine._zero3_consolidated_16bit_state_dict()
     if rank == 0:
         current, chunks, size = {}, [], 0
@@ -63,7 +64,7 @@ def export(engine, processor, config, source, output, step, identity, rank):
               'resumable_training_state': False, 'completed_at': time.time()})
         print(json.dumps({'checkpoint_complete': str(folder), 'step': step}), flush=True)
         del chunks, weights, current
-    dist.barrier()
+    dist.barrier(group=io_group)
 
 
 def main():
@@ -97,7 +98,8 @@ def main():
         raise ValueError('Expected the unchanged 20,120 source-only observation rows')
     torch.cuda.set_device(local)
     torch.set_num_threads(8)
-    deepspeed.init_distributed('nccl')
+    deepspeed.init_distributed('nccl', timeout=timedelta(seconds=7200))
+    io_group = dist.new_group(backend='gloo', timeout=timedelta(seconds=7200))
     if rank == 0:
         if args.output.exists():
             raise ValueError('Fresh SFT output required')
@@ -213,7 +215,7 @@ def main():
             print(json.dumps(metric), flush=True)
         if step in saves:
             export(engine, processor, model.config, args.model,
-                   args.output, step, identity, rank)
+                   args.output, step, identity, rank, io_group)
     if rank == 0:
         write(args.output / 'summary.json', {**identity, 'optimizer_updates': target_steps,
               'completed': True, 'completed_at': time.time()})
