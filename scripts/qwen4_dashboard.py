@@ -120,6 +120,18 @@ def collect(base):
         and len(candidate.get('native_persistent_buffer_keys', [])) == 3
         and candidate.get('full_model_checkpoint_export_verified') is False
         and hashlib.sha256(candidate_file.read_bytes()).hexdigest() == candidate_config.get('summary_sha256'))
+    coordinator_config = plan['sft'].get('cpu_optimizer_coordinator_validation', {})
+    coordinator_file = runs / coordinator_config.get('output', '__missing__') / 'summary.json'
+    coordinator = read(coordinator_file)
+    coordinator_verified = bool(coordinator_file.is_file() and coordinator.get('passed') is True
+        and coordinator.get('code_commit') == coordinator_config.get('code_commit')
+        and coordinator.get('model_revision') == plan['model_revision']
+        and coordinator.get('world_size') == coordinator.get('rank_reports') == 8
+        and coordinator.get('all_rank_preflight_before_optimizer_mutation_verified') is True
+        and coordinator.get('full_qwen4_trainer_integrated') is False
+        and coordinator.get('pretrained_weights_loaded') is False
+        and coordinator.get('sft_launched') is False
+        and hashlib.sha256(coordinator_file.read_bytes()).hexdigest() == coordinator_config.get('summary_sha256'))
     return {'model_id': plan['model_id'], 'model_revision': plan['model_revision'],
         'training_job': plan['training_job'], 'gpu_count': plan['gpu_count'],
         'gpu_model': plan.get('gpu_model'),
@@ -199,6 +211,16 @@ def collect(base):
                     'native_persistent_buffers': len(candidate.get('native_persistent_buffer_keys', [])) if candidate_verified else None,
                     'rejected_invalid_cases': len(candidate.get('rejection_cases', [])) if candidate_verified else None,
                     'full_model_checkpoint_export_verified': candidate.get('full_model_checkpoint_export_verified') if candidate_verified else None},
+                'optimizer_step_coordinator': {
+                    'cpu_verified': coordinator_verified,
+                    'scope': 'Synthetic CPU core and owned-row optimizer boundary only',
+                    'core_layouts': coordinator.get('core_layouts') if coordinator_verified else None,
+                    'synthetic_updates_per_layout': coordinator.get('synthetic_updates_per_layout') if coordinator_verified else None,
+                    'max_global_norm_error': coordinator.get('max_global_norm_error') if coordinator_verified else None,
+                    'max_parameter_error': coordinator.get('max_parameter_error') if coordinator_verified else None,
+                    'coordinated_preflight_verified': coordinator.get('all_rank_preflight_before_optimizer_mutation_verified') if coordinator_verified else None,
+                    'full_qwen4_trainer_integrated': coordinator.get('full_qwen4_trainer_integrated') if coordinator_verified else None,
+                    'gpu_parameter_update_verified': coordinator.get('gpu_parameter_update_verified') if coordinator_verified else None},
                 'full_parameter_update_verified': training_ready.get('all_parameters_trainable') is True
                     and gradient.get('optimizer_step_applied') is True
                     and gradient.get('vision_master_delta_l1', 0) > 0
