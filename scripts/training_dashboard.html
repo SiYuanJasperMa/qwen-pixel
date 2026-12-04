@@ -68,7 +68,7 @@ render = function(){
   }
   if(rl.monitor_reward_only){
     const lr=rl.latest_reward||{},n=rl.observed_optimizer_updates||0;
-    const state=rl.started?'训练中':rl.phase==='failed'?'启动失败，需核查':rl.phase==='loading'?'全参数加载中':rl.diagnostic_handoff?'准备加载':'等待奖励预检';
+    const state=rl.started?'训练中':rl.phase==='failed'?'启动失败，需核查':rl.loaded_ranks===8&&rl.complete_reward_groups>0?'首个更新核验中':rl.phase==='loading'?'全参数加载中':rl.diagnostic_handoff?'准备加载':'等待奖励预检';
     $('cards').innerHTML=[['27B 全参数 RL',state,'8 × H20 · '+esc(rl.training_job||'311e73228b27bad7')],['有效 GRPO 更新',fmt(n)+' / 100','仅统计实际 optimizer 更新'],['最新完整组 reward',lr.reward_mean==null?'未产生':lr.reward_mean.toFixed(3),'完整分组 '+fmt(rl.complete_reward_groups)+' · 待核验 '+fmt(rl.pending_reward_groups)],['RL 训练任务池','8,618','7,466 张原图 · source-only']].map(x=>`<article class="card"><div class="label">${x[0]}</div><div class="big">${x[1]}</div><div class="small">${x[2]}</div></article>`).join('');
     $('training-priority').textContent='当前只做27B全参数RL：311e73228b27bad7上的8张H20。初始化完整一轮SFT checkpoint-2515；新增checkpoint评测已暂停，历史结果保留。';
     $('rl-updates').textContent=state+' · '+fmt(n)+' / 100 次已观察更新';
