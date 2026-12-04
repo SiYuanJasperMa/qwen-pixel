@@ -15,6 +15,28 @@ def row_range(rows, world, rank):
     return start, start + base + int(rank < extra)
 
 
+def attach_row_shard(model, parameter_name, local_weight, group=None):
+    """Replace an embedding leaf while preserving its native parameter name.
+
+    The caller must exclude the returned module from the core DP/FSDP/ZeRO
+    parameter management and must use a separate optimizer for its owned rows.
+    This function does not load weights, run a forward, or build a trainer.
+    """
+    if not parameter_name.endswith('.weight'):
+        raise ValueError('Bind the exact native embedding weight name')
+    module_path = parameter_name.removesuffix('.weight')
+    original = model.get_submodule(module_path)
+    if not isinstance(original, nn.Embedding):
+        raise ValueError('Only a native embedding leaf can be replaced')
+    replacement = RowShardedEmbedding(original.num_embeddings, original.embedding_dim,
+                                     local_weight, group=group)
+    parent_path, leaf_name = module_path.rsplit('.', 1)
+    setattr(model.get_submodule(parent_path), leaf_name, replacement)
+    if model.get_parameter(parameter_name) is not replacement.weight:
+        raise ValueError('Native embedding parameter name was not preserved')
+    return replacement
+
+
 class _ReturnEmbedding(torch.autograd.Function):
     @staticmethod
     def forward(ctx, value, output_splits, input_splits, group):
