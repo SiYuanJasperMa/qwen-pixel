@@ -82,6 +82,21 @@ def execute(task, case, text, meta, name, backend):
     return record['status']
 
 
+def frozen_prompts():
+    """Read the unchanged baseline literals without importing teacher dependencies."""
+    import ast
+    source = CODE / 'benchmarks/five_suite_20261128/api_probe.py'
+    values = {}
+    for node in ast.parse(source.read_text()).body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in {'SYSTEM', 'PROMPT'}:
+                    values[target.id] = ast.literal_eval(node.value)
+    if set(values) != {'SYSTEM', 'PROMPT'} or not all(isinstance(v, str) for v in values.values()):
+        raise ValueError('Frozen baseline prompt literals are unavailable')
+    return values['SYSTEM'], values['PROMPT']
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--project', type=Path, required=True)
@@ -102,7 +117,7 @@ def main():
     os.environ['CUDA_VISIBLE_DEVICES'] = args.gpu
     sys.path.insert(0, str(CODE / 'benchmarks/five_suite_20261128'))
     sys.path.insert(0, str(CODE / 'scripts'))
-    from api_probe import SYSTEM, PROMPT
+    SYSTEM, PROMPT = frozen_prompts()
     freeze = json.loads((args.tasks.parent / 'manifest.json').read_text())
     if sha(args.tasks) != freeze['tasks_sha256']:
         raise ValueError('Frozen validation changed')
