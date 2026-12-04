@@ -44,10 +44,14 @@ def apply_whiteouts(root):
         else:
             target = marker.with_name(marker.name[len('.wh.'):])
             subprocess.run(['rm', '-rf', '--', str(target)], check=False)
+        marker.chmod(0o644)
         marker.unlink()
 
 
 def write_file(target, content, executable):
+    # Whiteout markers are stored unreadable; a resumed layer may meet its own copy.
+    if target.exists() and not os.access(target, os.W_OK):
+        target.chmod(0o644)
     target.write_bytes(content)
     if executable:
         target.chmod(0o755)
