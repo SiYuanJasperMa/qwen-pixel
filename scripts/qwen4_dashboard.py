@@ -116,6 +116,8 @@ def collect(base):
         and candidate.get('model_revision') == plan['model_revision']
         and candidate.get('code_commit') == candidate_config.get('code_commit')
         and candidate.get('pretrained_tensor_payload_loaded') is False
+        and candidate.get('full_saved_state_schema_verified') is True
+        and len(candidate.get('native_persistent_buffer_keys', [])) == 3
         and candidate.get('full_model_checkpoint_export_verified') is False
         and hashlib.sha256(candidate_file.read_bytes()).hexdigest() == candidate_config.get('summary_sha256'))
     return {'model_id': plan['model_id'], 'model_revision': plan['model_revision'],
@@ -194,6 +196,7 @@ def collect(base):
                     'cpu_verified': candidate_verified,
                     'scope': 'CPU native export schema and tiny candidate indexes only',
                     'native_serialized_keys': candidate.get('native_serialized_keys') if candidate_verified else None,
+                    'native_persistent_buffers': len(candidate.get('native_persistent_buffer_keys', [])) if candidate_verified else None,
                     'rejected_invalid_cases': len(candidate.get('rejection_cases', [])) if candidate_verified else None,
                     'full_model_checkpoint_export_verified': candidate.get('full_model_checkpoint_export_verified') if candidate_verified else None},
                 'full_parameter_update_verified': training_ready.get('all_parameters_trainable') is True

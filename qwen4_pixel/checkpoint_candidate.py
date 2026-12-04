@@ -16,14 +16,21 @@ DTYPE_BYTES = {'BF16': 2, 'F16': 2, 'F32': 4, 'F64': 8,
                'I64': 8, 'I32': 4, 'I16': 2, 'I8': 1, 'U8': 1, 'BOOL': 1}
 
 
-def serialized_spec(parameters, logical_checkpoint, ngram_parameter, pieces=128):
-    """Expand global native shapes into the native serialized n-gram layout."""
-    if (ngram_parameter not in parameters or not ngram_parameter.endswith('.weight')
+def serialized_spec(native_state, logical_checkpoint, ngram_parameter, pieces=128):
+    """Expand full saved state, including persistent buffers, into file layout."""
+    if (ngram_parameter not in native_state or not ngram_parameter.endswith('.ngram_embedding.weight')
             or not isinstance(pieces, int) or isinstance(pieces, bool) or pieces < 1):
         raise ValueError('Bind a global native table and a valid serialization count')
+    container = ngram_parameter.removesuffix('.ngram_embedding.weight')
+    buffers = [container + '.' + name for name in
+               ('layer_multipliers', 'ngram_heads_vocab_sizes', 'ngram_heads_offsets')]
+    if any(name not in native_state for name in buffers):
+        raise ValueError('Full saved state must include native n-gram persistent buffers')
+    if any(logical_checkpoint.get(name, {}).get('dtype') != 'I64' for name in buffers):
+        raise ValueError('Native n-gram persistent buffers must preserve int64 dtype')
     result = {}
-    for name, parameter in parameters.items():
-        native_shape = list(parameter['shape'])
+    for name, value in native_state.items():
+        native_shape = list(value['shape'])
         source = logical_checkpoint.get(name)
         if source is None or source['shape'] != native_shape or source['dtype'] not in DTYPE_BYTES:
             raise ValueError('Native global shape is not covered by checkpoint: ' + name)
