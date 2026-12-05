@@ -231,7 +231,7 @@ def examples(rows, site):
                 ('Emu Edit','remove',False),('GEdit-Bench','background_change',False),
                 ('ImgEdit-Bench','action',False)]
     result = []
-    assets = site/'assets'; assets.mkdir(exist_ok=True)
+    assets = site/'radar-assets'; assets.mkdir(exist_ok=True)
     for suite, kind, passed in requests:
         candidates = [r for r in rows if r['task']['benchmark']==suite and r['task']['edit_type']==kind
                       and r['verdict']['GPT-6.1-Sol'] is passed
@@ -249,7 +249,7 @@ def examples(rows, site):
             with Image.open(p) as im:
                 rgba=im.convert('RGBA'); im=Image.alpha_composite(Image.new('RGBA',rgba.size,'white'),rgba).convert('RGB')
                 im.thumbnail((420,320)); im.save(assets/name,quality=87)
-            item['images'][m]='assets/'+name
+            item['images'][m]='radar-assets/'+name
         item['judgments']={m: {'strict_success':r['verdict'][m], 'raw_grades':r['score'][m].get('judge',{})}
                            for m in MODELS if r['score'][m] and r['score'][m].get('status')=='judged'}
         result.append(item)

@@ -22,6 +22,10 @@ def main():
     p.add_argument('--repo',default='HuggingFriends/qwen-pixel-live')
     args=p.parse_args()
     plan=read(args.plan)
+    cloud_runtime=Path(plan['root'])/'runtime/presentation'
+    os.environ.setdefault('HF_HOME',str(cloud_runtime/'hf'))
+    os.environ.setdefault('XDG_CACHE_HOME',str(cloud_runtime/'cache'))
+    os.environ['HF_HUB_DISABLE_XET']='1'
     build(plan,args.output)
     if args.history_dir:
         history=args.output/'history/training'
@@ -32,7 +36,7 @@ def main():
     api=HfApi(endpoint='https://hf-mirror.com',token=args.token_file.read_text().strip())
     info=api.upload_folder(repo_id=args.repo,repo_type='space',folder_path=str(args.output),
                           commit_message='Update fixed benchmark radar and task capability analysis',
-                          allow_patterns=['index.html','progress.json','REPORT.md','benchmark_radar.*','assets/*.jpg','history/training/*'])
+                          allow_patterns=['index.html','progress.json','REPORT.md','benchmark_radar.*','radar-assets/*.jpg','history/training/*'])
     revision=info.oid
     base='https://'+args.repo.replace('/','-').lower()+'.static.hf.space'
     checks={}; errors={}
