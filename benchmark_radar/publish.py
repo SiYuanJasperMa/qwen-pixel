@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import time
@@ -11,6 +12,17 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmark_radar.present import build, read, write
+
+
+def html_payload(data, repo):
+    """Remove only the exact HF serving additions; preserve all authored bytes."""
+    data=re.sub(rb'<script>window\.huggingface=\{variables:\{"SPACE_CREATOR_USER_ID":"[0-9a-f]{24}"\}\};</script>',b'',data,count=1)
+    data=re.sub(rb'<meta property="og:title" content="[^<>\"]*">',b'',data,count=1)
+    thumbnail=('https://cdn-thumbnails.huggingface.co/social-thumbnails/spaces/'+repo+'.png').encode()
+    for prefix in [b'<meta property="og:image" content="',b'<meta name="twitter:image" content="']:
+        data=data.replace(prefix+thumbnail+b'">',b'',1)
+    data=data.replace(b'<meta name="twitter:card" content="summary_large_image">',b'',1)
+    return data
 
 
 def main():
@@ -48,13 +60,16 @@ def main():
                                            headers={'Cache-Control':'no-cache'})
                 with urllib.request.urlopen(req,timeout=30) as response:
                     actual=response.read()
-                if actual!=expected:
+                payload=html_payload(actual,args.repo) if name=='index.html' else actual
+                if payload!=expected:
                     raise ValueError('Public content differs from the uploaded revision')
                 if name=='progress.json':
                     parsed=json.loads(actual)
                     if parsed['tasks_sha256']!=plan['tasks_sha256']:
                         raise ValueError('Public cohort identity mismatch')
-                checks[name]={'bytes':len(actual),'sha256':hashlib.sha256(actual).hexdigest(),'exact_match':True}
+                checks[name]={'bytes':len(actual),'sha256':hashlib.sha256(actual).hexdigest(),
+                              'payload_sha256':hashlib.sha256(payload).hexdigest(),
+                              'exact_payload_match':True,'hosting_additions_removed':actual!=payload}
                 break
             except Exception as exc:
                 errors[name]=type(exc).__name__+': '+str(exc)[:200]
