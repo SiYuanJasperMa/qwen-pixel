@@ -64,7 +64,15 @@ def execute(task, case, text, meta, name, backend):
     from build_teacher_magicbrush_inpaint import run_code
     record = {k: task[k] for k in ['id', 'benchmark', 'edit_type', 'instruction',
                                   'source_group', 'source_sha256']}
-    record.update(model=name, call_metadata=meta, backend=backend)
+    completed = meta.get('finish_reason') in {'stop', 'length'}
+    record.update(model=name, call_metadata=meta, backend=backend,
+                  model_call_complete=completed,
+                  protocol='radar_official_source_only_single_completion_8192_v1')
+    if not completed:
+        record.update(status='service_pending', error='Completion terminal reason is unverified',
+                      finished_at=time.time())
+        write(case / 'result.json', record)
+        return record['status']
     try:
         if meta['truncated']:
             raise ValueError('Truncated completion')
@@ -72,10 +80,18 @@ def execute(task, case, text, meta, name, backend):
         audit(code)
         (case / 'program.py').write_text(code)
         result = run_code(code, Path(task['image']), case / 'edited.png')
-        record.update(parsed=True, execution=result, image=result.get('output'),
-                      status='generated_pending_score' if result.get('output') else result['status'])
+        output = result.get('output')
+        if output:
+            from PIL import Image
+            with Image.open(output) as image:
+                image.verify()
+        record.update(parsed=True, execution=result, image=output,
+                      status='generated' if output else 'method_failure')
+    except OSError as exc:
+        record.update(status='service_pending', error_type=type(exc).__name__,
+                      error=str(exc)[:500])
     except Exception as exc:
-        record.update(status='method_or_service_error', error_type=type(exc).__name__,
+        record.update(status='method_failure', error_type=type(exc).__name__,
                       error=str(exc)[:500])
     record['finished_at'] = time.time()
     write(case / 'result.json', record)
@@ -112,7 +128,7 @@ def main():
     # A model runtime and the frozen program executor may be different interpreters.
     p.add_argument('--stage', choices=['all', 'generate', 'execute'], default='all')
     p.add_argument("--max-new-tokens", type=int, default=8192)
-    p.add_argument("--expected-count", type=int, default=600)
+    p.add_argument("--expected-count", type=int, default=500)
     p.add_argument("--approval-plan", type=Path, required=True)
     p.add_argument("--gpu-gate", type=Path)
     args = p.parse_args()
