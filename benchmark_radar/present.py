@@ -225,6 +225,50 @@ def display(c):
     return f"{c['strict_successes']}/{c['scheduled']} · {100*c['strict_success_rate']:.1f}%" if c['complete'] else f"待完成 · {c['resolved']}/{c['scheduled']} 已判定"
 
 
+def findings(data):
+    totals = {m: cell_totals(data, m) for m in MODELS}
+    overall = '；'.join(m + ' ' + display(totals[m]) for m in MODELS)
+    kinds = data['by_official_type']
+    emu = kinds['Emu Edit']
+    gedit = kinds['GEdit-Bench']
+    img = kinds['ImgEdit-Bench']
+    notes = [
+        '本轮同题结果：' + overall + '。这是各类均衡覆盖的固定子集，不能直接作为官方全集排名。',
+        'GPT 的可行方向：Emu 文字类 ' + display(emu['text']['GPT-6.1-Sol'])
+        + '，调色类 ' + display(emu['color']['GPT-6.1-Sol'])
+        + '；ImgEdit 风格类 ' + display(img['style']['GPT-6.1-Sol'])
+        + '。这些类别值得进一步验证，仍需区分叠加、替换、区域定位与具体风格指令。',
+        'Qwen4 的文字能力：Emu 文字类 ' + display(emu['text']['Qwen4-35B-A3B'])
+        + '；GEdit 文字类 ' + display(gedit['text_change']['Qwen4-35B-A3B'])
+        + '，该类 GPT 为 ' + display(gedit['text_change']['GPT-6.1-Sol'])
+        + '，Qwen-Image 为 ' + display(gedit['text_change']['Qwen-Image-2.1'])
+        + '。已观察到的文字叠加成功不能推广为已有文字替换、移除或相对位置排版能力。',
+        '需要生成新内容或补全遮挡的编辑仍困难：GPT 的 Emu 移除类 '
+        + display(emu['remove']['GPT-6.1-Sol']) + '，GEdit 背景替换类 '
+        + display(gedit['background_change']['GPT-6.1-Sol'])
+        + '。Qwen4 的同类结果分别为 ' + display(emu['remove']['Qwen4-35B-A3B'])
+        + '、' + display(gedit['background_change']['Qwen4-35B-A3B'])
+        + '。失败原因须结合源图、程序和输出核查，不能只由任务标签推断。',
+        '论文范围仍待冻结：Emu 官方 text 全分类（当前导出534题）为候选，GEdit text_change 全分类99题作交叉验证。正式比较须使用完整指定范围和官方指标；本轮小类别优势没有 SOTA 证据。',
+        '后续训练使用独立非测试源，补足文字定位、旧内容擦除与背景填补、字体和排版、区域调色及结构保持监督；继续筛选旧库存。测试图、指令和答案不进入 SFT/RL，当前训练保持暂停。',
+    ]
+    for note in data.get('quality_review_notes', []):
+        notes.append('待人工复核：' + note['case_id'] + '。' + note.get('report_note_zh', note['observed_limitation'])
+                     + ' 冻结分数保留，暂不作为精准局部编辑成功的证据。')
+    return notes
+
+
+def cell_totals(data, model):
+    cells = [data['cells'][s][model] for s in data['benchmarks']]
+    return {'scheduled': sum(c['scheduled'] for c in cells),
+            'resolved': sum(c['resolved'] for c in cells),
+            'strict_successes': sum(c['strict_successes'] for c in cells),
+            'complete': all(c['complete'] for c in cells),
+            'strict_success_rate': (sum(c['strict_successes'] for c in cells)
+                                    / sum(c['scheduled'] for c in cells))
+                                   if all(c['complete'] for c in cells) else None}
+
+
 def examples(rows, site):
     from PIL import Image
     # Outcome-selected illustrations are explicitly separated from the frozen test cohort.
@@ -327,9 +371,9 @@ def render(data, site):
                      f" · {resource.get('actual_gpu_count', '待核验')} 卡。") if resource else ''
     body+='<div class="notice">最高优先级：多 benchmark 的 zero-shot 能力比较。SFT 暂缓，RL 暂停。'+esc(q4_label)+'。'+resource_note+'生成、程序执行和严格评分分别计数；启动记录不计为完成结果。</div>'
     svg=(site/'benchmark_radar.svg').read_text();svg=svg[svg.index('<svg'):]
-    body+='<section id="radar"><h2>统一严格成功率</h2><div class="chart" style="overflow:hidden">'+svg+'</div><style>.chart svg{width:min(100%,860px);height:auto}</style><p>每套固定100题，按官方类别均衡覆盖。只给五轴完整的模型画闭合曲线；不完整模型只显示已完成轴的独立点。Qwen4待测，不填零。</p><div class="scroll"><table><tr><th>Benchmark</th>'+''.join('<th>'+m+'</th>' for m in MODELS)+'</tr>'+overall+'</table></div><p>四维均≥4/5且完整目标范围才成功。方法失败留在分母，服务/未知结果待核查。本轮为固定子集筛查；分布不同于官方全集，不能直接对照榜单宣称SOTA。</p><p><a href="benchmark_radar.svg">SVG</a> · <a href="benchmark_radar.pdf">PDF</a> · <a href="progress.json">机读结果</a> · <a href="REPORT.md">中文报告</a></p></section>'
+    body+='<section id="radar"><h2>统一严格成功率</h2><div class="chart" style="overflow:hidden">'+svg+'</div><style>.chart svg{width:min(100%,860px);height:auto}</style><p>每套固定100题，按官方类别均衡覆盖。五轴完整的模型显示闭合曲线；未完成的轴保持待测，不填零。</p><div class="scroll"><table><tr><th>Benchmark</th>'+''.join('<th>'+m+'</th>' for m in MODELS)+'</tr>'+overall+'</table></div><p>四维均≥4/5且完整目标范围才成功。方法失败留在分母，服务/未知结果待核查。本轮为固定子集筛查；分布不同于官方全集，不能直接对照榜单宣称SOTA。</p><p><a href="benchmark_radar.svg">SVG</a> · <a href="benchmark_radar.pdf">PDF</a> · <a href="progress.json">机读结果</a> · <a href="REPORT.md">中文报告</a></p></section>'
     body+='<section id="types"><h2>按官方编辑类型拆解</h2>'+categories+'</section>'
-    body+='''<section id="boundary"><h2>当前证据支持什么？</h2><div class="panel"><p><b>GPT-6.1-Sol已能做：</b>文字重写、部分调色、规则明确的局部像素修改。Emu文字编辑10/12，调色9/13，属于值得继续验证的方向。</p><p><b>需要生成新内容的编辑更难：</b>Emu移除1/12；GEdit人物姿态2/9、主体移除0/9、背景替换1/10。已有案例显示边缘分割、遮挡补全、解剖形变和摄影真实感会同时失分；具体原因以原图、程序和判分案例为证。</p><p><b>Qwen4能否做、能接近谁：</b>以本轮相同500题完整结果为准。未完成时保持待测；历史200题不能混入本轮雷达。</p><p><b>论文收敛方向：</b>候选主范围为Emu官方text完整测试分类，当前导出534题；GEdit的text_change分类99题作交叉验证。先完成500题比较，再冻结后续正式实验范围。不要把全部调色或局部编辑都当作容易。相同小样本优势尚无SOTA证据。</p><p><b>训练recipe下一步：</b>以独立非测试源构造文字替换、数字修改、区域调色与结构保持监督，保留源图依赖和执行验证。测试全集仅用于最终评估；继续利用旧训练库存，但不按这500题答案构造训练数据。当前不启动SFT/RL。</p></div></section>'''
+    body+='<section id="boundary"><h2>当前证据支持什么？</h2><div class="panel">'+''.join('<p>'+esc(note)+'</p>' for note in data['findings'])+'</div></section>'
     body+='<section id="examples"><h2>原图、输出与裁判理由</h2><p>以下按指定任务类型/成功或失败展示案例，再按case ID固定hash选例。仅作说明，不参与测试抽样、筛题或分母计算。</p>'+examples_html+'</section>'
     body+='<details><summary>配对差异与不确定性</summary><div class="scroll"><table><tr><th>Benchmark</th><th>比较</th><th>成功率差</th><th>源图分组 bootstrap 95% CI</th><th>McNemar p</th></tr>'+pairs+'</table></div><p>完整同题配对；p值为探索性、未做多重比较校正。重复源图另报分组bootstrap区间，不以少数题宣称显著优势。</p></details>'
     body+='<details><summary>MagicBrush真值像素误差</summary><div class="scroll"><table><tr><th>模型</th><th>已评分产图覆盖</th><th>RGB MAE ↓</th><th>RGB RMSE ↓</th><th>PSNR ↑</th></tr>'+pixel+'</table></div><p>RGB归一化到[0,1]；在源图画布上计算。无输出题不纳入像素均值，覆盖数另列。像素误差不是语义成功率。全图相同比例仅保留为描述性统计，不能冒充正确未编辑区域的保持得分。</p></details>'
@@ -380,6 +424,11 @@ def build(plan, output):
           'gpu_state':plan.get('gpu_state',{}),'rl_paused':True,'sft_paused':True,
           'qwen4_generation_progress':qwen4_progress(plan,tasks),
           'deterministic_magicbrush':deterministic(records,refs,root)}
+    if data['complete']:
+        data['qwen4_generation_progress']['stage_label'] = 'Qwen4 500题评测已完成'
+    data['quality_review_notes'] = [note for note in plan.get('case_observations', [])
+                                   if note.get('raw_score_preserved') and note.get('observed_limitation')]
+    data['findings'] = findings(data)
     data['examples']=examples(records,output)
     chart(data,output); render(data,output)
     lines=['# Qwen Pixel：多 benchmark 能力边界','',
@@ -387,7 +436,7 @@ def build(plan, output):
            '| Benchmark | GPT-6.1-Sol | Qwen4 | Qwen-Image-2.1 |','|---|---|---|---|']
     for s in plan['benchmarks']:lines.append('| '+s+' | '+' | '.join(display(cells[s][m]) for m in MODELS)+' |')
     q4_recorded=sum(cells[s]['Qwen4-35B-A3B']['generation_records'] for s in cells)
-    lines+=['','GPT文字和部分调色已显示可行性；Emu文字10/12、调色9/13。Emu移除1/12，GEdit姿态2/9、移除0/9、背景1/10。小样本是后续验证方向，不能作SOTA结论。',
+    lines+=['','## 能力边界',''] + data['findings'] + [
             '',data['qwen4_generation_progress']['stage_label']+f"；已保存回答{data['qwen4_generation_progress']['saved_completions']}/500，程序执行记录{q4_recorded}/500，完整判定以表格为准。SFT暂缓，RL暂停。",
             '','## 官方任务类型','']
     for s in plan['benchmarks']:
@@ -401,7 +450,7 @@ def build(plan, output):
                 lo,hi=v['paired_source_cluster_bootstrap_ci95']
                 lines.append(f'| {s} | {label} | {100*v["difference"]:+.1f} | [{100*lo:+.1f}, {100*hi:+.1f}] | {v["mcnemar_exact_two_sided_p"]:.6g} |')
     lines+=['','## 收敛建议','',
-            '候选主范围为Emu官方text完整测试分类（当前导出534题）；GEdit的text_change分类99题作交叉验证。先完成本轮500题比较，再冻结后续正式范围。所有该类型题必须纳入，不按答对筛选。正式SOTA比较使用官方指标、完整范围和可访问的强基线。',
+            '候选主范围为Emu官方text完整测试分类（当前导出534题）；GEdit的text_change分类99题作交叉验证。正式范围尚待冻结，所有该类型题必须纳入，不按答对筛选。正式SOTA比较使用官方指标、完整范围和可访问的强基线。',
             '','训练数据以独立源图构造文字/数字替换、局部调色和结构保持监督，按同类任务筛选旧库存，执行验证与源图依赖检查保留。测试图、指令和答案不进入SFT/RL。',
             '','## 统计与限制','',
             '完整同题结果报告探索性McNemar p及源图分组bootstrap 95% CI；小类别不据此宣称优胜。GPT系裁判偏差尚需独立裁判/人工核验。',
