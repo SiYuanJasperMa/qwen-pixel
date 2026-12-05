@@ -52,7 +52,7 @@ def main():
     revision=info.oid
     base='https://'+args.repo.replace('/','-').lower()+'.static.hf.space'
     checks={}; errors={}
-    for name in ['progress.json','index.html','benchmark_radar.png']:
+    for name in ['progress.json','index.html','benchmark_radar.svg']:
         expected=(args.output/name).read_bytes()
         for attempt in range(3):
             try:
@@ -77,7 +77,10 @@ def main():
         if name in checks:errors.pop(name,None)
     receipt={'at':time.time(),'repo':args.repo,'revision':revision,'url':base+'/index.html',
              'readback':checks,'errors':errors,'verified':len(checks)==3,'source_plan':str(args.plan),
-             'tasks_sha256':plan['tasks_sha256']}
+             'tasks_sha256':plan['tasks_sha256'],
+             'png_artifact':{'bytes':(args.output/'benchmark_radar.png').stat().st_size,
+                             'sha256':hashlib.sha256((args.output/'benchmark_radar.png').read_bytes()).hexdigest(),
+                             'public_download_verification':'not_required_for_inline_vector_page; external CDN separately unverified'}}
     write(Path(plan['root'])/'runtime/presentation/publication_receipt.json',receipt)
     print(json.dumps(receipt,ensure_ascii=False))
     if errors:raise SystemExit(2)

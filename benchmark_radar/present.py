@@ -3,6 +3,7 @@
 This module makes no model calls and never overwrites the active scorer's files.
 """
 import argparse
+import base64
 from collections import Counter, defaultdict
 from datetime import datetime, timezone, timedelta
 import hashlib
@@ -269,7 +270,7 @@ def render(data, site):
         categories+='<details'+(' open' if s=='Emu Edit' else '')+'><summary>'+esc(s)+' · 官方任务类型</summary><div class="scroll"><table><tr><th>任务</th>'+''.join('<th>'+m+'</th>' for m in MODELS)+'</tr>'+trs+'</table></div></details>'
     examples_html=''
     for e in data['examples']:
-        pics=''.join('<figure><figcaption>'+esc(m)+'</figcaption><img loading="lazy" src="'+p+'"></figure>' for m,p in e['images'].items())
+        pics=''.join('<figure><figcaption>'+esc(m)+'</figcaption><img loading="lazy" src="data:image/jpeg;base64,'+base64.b64encode((site/p).read_bytes()).decode()+'"></figure>' for m,p in e['images'].items())
         verdicts=''.join('<p><b>'+esc(m)+': '+('通过' if j['strict_success'] else '未通过')+'</b> · '+esc(str(j['raw_grades'].get('reason','')))+'</p>' for m,j in e['judgments'].items())
         examples_html+='<details><summary>'+esc(e['benchmark']+' · '+LABELS.get(e['edit_type'],e['edit_type'])+' · '+e['id'])+'</summary><p>'+esc(e['instruction'])+'</p><div class="pics">'+pics+'</div>'+verdicts+'</details>'
     pairs=''
@@ -288,7 +289,8 @@ def render(data, site):
     <nav><a href="#radar">总览雷达</a><a href="#types">任务分类</a><a href="#boundary">能力边界</a><a href="#examples">看图与原始判分</a><a href="history/training/index.html">历史训练与验证</a></nav>'''
     body+='<p>数据更新：'+stamp+' <button onclick="location.reload()">刷新 ↻</button></p><div class="cards">'+cards+'</div>'
     body+='<div class="notice">最高优先级：多 benchmark 的 zero-shot 能力比较。SFT 暂缓，RL 暂停。Qwen4 原 GPU 资源 Job 已停止；此轮尚未开始 GPU 推理，等待空闲8卡。ChartSync 图片下载受阻，列为后续补充。</div>' if not any(data['cells'][s]['Qwen4-35B-A3B']['generation_records'] for s in data['benchmarks']) else '<div class="notice">最高优先级：多 benchmark 的 zero-shot 能力比较。SFT 暂缓，RL 暂停。Qwen4 真实推理进度见表格。</div>'
-    body+='<section id="radar"><h2>统一严格成功率</h2><div class="chart"><img src="benchmark_radar.png" alt="五套benchmark雷达图"></div><p>每套固定100题，按官方类别均衡覆盖。只给五轴完整的模型画闭合曲线；不完整模型只显示已完成轴的独立点。Qwen4待测，不填零。</p><div class="scroll"><table><tr><th>Benchmark</th>'+''.join('<th>'+m+'</th>' for m in MODELS)+'</tr>'+overall+'</table></div><p>四维均≥4/5且完整目标范围才成功。方法失败留在分母，服务/未知结果待核查。本轮为固定子集筛查；分布不同于官方全集，不能直接对照榜单宣称SOTA。</p><p><a href="benchmark_radar.svg">SVG</a> · <a href="benchmark_radar.pdf">PDF</a> · <a href="progress.json">机读结果</a> · <a href="REPORT.md">中文报告</a></p></section>'
+    svg=(site/'benchmark_radar.svg').read_text();svg=svg[svg.index('<svg'):]
+    body+='<section id="radar"><h2>统一严格成功率</h2><div class="chart" style="overflow:hidden">'+svg+'</div><style>.chart svg{width:min(100%,860px);height:auto}</style><p>每套固定100题，按官方类别均衡覆盖。只给五轴完整的模型画闭合曲线；不完整模型只显示已完成轴的独立点。Qwen4待测，不填零。</p><div class="scroll"><table><tr><th>Benchmark</th>'+''.join('<th>'+m+'</th>' for m in MODELS)+'</tr>'+overall+'</table></div><p>四维均≥4/5且完整目标范围才成功。方法失败留在分母，服务/未知结果待核查。本轮为固定子集筛查；分布不同于官方全集，不能直接对照榜单宣称SOTA。</p><p><a href="benchmark_radar.svg">SVG</a> · <a href="benchmark_radar.pdf">PDF</a> · <a href="progress.json">机读结果</a> · <a href="REPORT.md">中文报告</a></p></section>'
     body+='<section id="types"><h2>按官方编辑类型拆解</h2>'+categories+'</section>'
     body+='''<section id="boundary"><h2>当前证据支持什么？</h2><div class="panel"><p><b>GPT-6.1-Sol已能做：</b>文字重写、部分调色、规则明确的局部像素修改。Emu文字编辑10/12，调色9/13，属于值得继续验证的方向。</p><p><b>需要生成新内容的编辑更难：</b>Emu移除1/12；GEdit人物姿态2/9、主体移除0/9、背景替换1/10。已有案例显示边缘分割、遮挡补全、解剖形变和摄影真实感会同时失分；具体原因以原图、程序和判分案例为证。</p><p><b>Qwen4能否做、能接近谁：</b>以本轮相同500题完整结果为准。未完成时保持待测；历史200题不能混入本轮雷达。</p><p><b>论文收敛方向：</b>候选主范围为Emu官方text完整测试分类，当前导出534题；GEdit的text_change分类99题作交叉验证。先完成500题比较，再冻结后续正式实验范围。不要把全部调色或局部编辑都当作容易。相同小样本优势尚无SOTA证据。</p><p><b>训练recipe下一步：</b>以独立非测试源构造文字替换、数字修改、区域调色与结构保持监督，保留源图依赖和执行验证。测试全集仅用于最终评估；继续利用旧训练库存，但不按这500题答案构造训练数据。当前不启动SFT/RL。</p></div></section>'''
     body+='<section id="examples"><h2>原图、输出与裁判理由</h2><p>以下按指定任务类型/成功或失败展示案例，再按case ID固定hash选例。仅作说明，不参与测试抽样、筛题或分母计算。</p>'+examples_html+'</section>'
