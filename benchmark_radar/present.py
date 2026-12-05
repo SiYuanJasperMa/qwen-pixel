@@ -257,10 +257,44 @@ def examples(rows, site):
     return result
 
 
+def qwen4_progress(plan, tasks):
+    root = Path(plan['root'])
+    output = root / 'generation' / 'Qwen4-35B-A3B'
+    started = saved = 0
+    for task in tasks:
+        case = output / 'cases' / task['id']
+        started += (case / 'call_started.json').is_file()
+        metadata = read(case / 'call_metadata.json')
+        saved += bool((case / 'visible_answer.txt').is_file() and metadata
+                      and metadata.get('finish_reason') in {'stop', 'length'})
+    ready = read(output / 'model_ready.json')
+    if ready and (ready.get('tasks_sha256') != plan['tasks_sha256']
+                  or ready.get('scheduled') != len(tasks)):
+        raise ValueError('Qwen4 readiness belongs to another cohort')
+    path = plan.get('qwen4_runtime', {}).get('lifecycle')
+    lifecycle = read(Path(path) if Path(path).is_absolute() else root.parent / path) if path else None
+    status = lifecycle.get('status') if lifecycle else None
+    if status == 'failed':
+        label = 'Qwen4 进程已退出，待核查'
+    elif ready:
+        label = '生成完成，等待程序执行与评分' if saved == len(tasks) else 'Qwen4 推理中'
+    elif status in {'starting', 'running'}:
+        label = 'Qwen4 模型初始化中'
+    elif plan.get('gpu_state', {}).get('current_resource'):
+        label = '已找到新 GPU 资源，待启动'
+    else:
+        label = '等待新的空闲 8 卡资源'
+    return {'model_ready': bool(ready), 'started_records': started,
+            'saved_completions': saved, 'scheduled': len(tasks),
+            'producer_status': status, 'stage_label': label}
+
+
 def render(data, site):
     esc=html.escape
     stamp=datetime.fromtimestamp(data['updated'],timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M:%S CST')
-    cards=''.join(f'<article><small>{esc(m)}</small><strong>{sum(data["cells"][s][m]["resolved"] for s in data["benchmarks"])}/500</strong><p>完整判定 · '+('等待空闲8卡' if m=='Qwen4-35B-A3B' and not any(data['cells'][s][m]['generation_records'] for s in data['benchmarks']) else '单题一次输出')+'</p></article>' for m in MODELS)
+    q4 = data['qwen4_generation_progress']
+    q4_label = q4['stage_label'] + f" · 已保存回答 {q4['saved_completions']}/500"
+    cards=''.join(f'<article><small>{esc(m)}</small><strong>{sum(data["cells"][s][m]["resolved"] for s in data["benchmarks"])}/500</strong><p>完整判定 · '+(esc(q4_label) if m=='Qwen4-35B-A3B' else '单题一次输出')+'</p></article>' for m in MODELS)
     overall=''.join('<tr><th>'+esc(s)+'</th>'+''.join('<td>'+display(data['cells'][s][m])+f'<small>产图 {data["cells"][s][m]["produced_images"]} · 方法失败 {data["cells"][s][m]["method_failures"]}</small></td>' for m in MODELS)+'</tr>' for s in data['benchmarks'])
     categories=''
     for s in data['benchmarks']:
@@ -288,7 +322,10 @@ def render(data, site):
     </style></head><body><main><h1>Qwen Pixel：哪些编辑可以交给 LLM？</h1><p>五套公认 benchmark · GPT-6.1-Sol / Qwen4 / Qwen-Image · 同题比较</p>
     <nav><a href="#radar">总览雷达</a><a href="#types">任务分类</a><a href="#boundary">能力边界</a><a href="#examples">看图与原始判分</a><a href="history/training/index.html">历史训练与验证</a></nav>'''
     body+='<p>数据更新：'+stamp+' <button onclick="location.reload()">刷新 ↻</button></p><div class="cards">'+cards+'</div>'
-    body+='<div class="notice">最高优先级：多 benchmark 的 zero-shot 能力比较。SFT 暂缓，RL 暂停。Qwen4 原 GPU 资源 Job 已停止；此轮尚未开始 GPU 推理，等待空闲8卡。ChartSync 图片下载受阻，列为后续补充。</div>' if not any(data['cells'][s]['Qwen4-35B-A3B']['generation_records'] for s in data['benchmarks']) else '<div class="notice">最高优先级：多 benchmark 的 zero-shot 能力比较。SFT 暂缓，RL 暂停。Qwen4 真实推理进度见表格。</div>'
+    resource = data.get('gpu_state', {}).get('current_resource', {})
+    resource_note = ('当前 GPU Job：' + esc(resource['job_run_id']) +
+                     f" · {resource.get('actual_gpu_count', '待核验')} 卡。") if resource else ''
+    body+='<div class="notice">最高优先级：多 benchmark 的 zero-shot 能力比较。SFT 暂缓，RL 暂停。'+esc(q4_label)+'。'+resource_note+'生成、程序执行和严格评分分别计数；启动记录不计为完成结果。</div>'
     svg=(site/'benchmark_radar.svg').read_text();svg=svg[svg.index('<svg'):]
     body+='<section id="radar"><h2>统一严格成功率</h2><div class="chart" style="overflow:hidden">'+svg+'</div><style>.chart svg{width:min(100%,860px);height:auto}</style><p>每套固定100题，按官方类别均衡覆盖。只给五轴完整的模型画闭合曲线；不完整模型只显示已完成轴的独立点。Qwen4待测，不填零。</p><div class="scroll"><table><tr><th>Benchmark</th>'+''.join('<th>'+m+'</th>' for m in MODELS)+'</tr>'+overall+'</table></div><p>四维均≥4/5且完整目标范围才成功。方法失败留在分母，服务/未知结果待核查。本轮为固定子集筛查；分布不同于官方全集，不能直接对照榜单宣称SOTA。</p><p><a href="benchmark_radar.svg">SVG</a> · <a href="benchmark_radar.pdf">PDF</a> · <a href="progress.json">机读结果</a> · <a href="REPORT.md">中文报告</a></p></section>'
     body+='<section id="types"><h2>按官方编辑类型拆解</h2>'+categories+'</section>'
@@ -341,6 +378,7 @@ def build(plan, output):
           'protocol_id':plan['protocol_id'],'purpose':'balanced diagnostic screening; not official full-test SOTA',
           'code_provenance':plan.get('component_code_commits',{'active_generation_and_scorer':plan['code_commit']}),
           'gpu_state':plan.get('gpu_state',{}),'rl_paused':True,'sft_paused':True,
+          'qwen4_generation_progress':qwen4_progress(plan,tasks),
           'deterministic_magicbrush':deterministic(records,refs,root)}
     data['examples']=examples(records,output)
     chart(data,output); render(data,output)
@@ -350,7 +388,7 @@ def build(plan, output):
     for s in plan['benchmarks']:lines.append('| '+s+' | '+' | '.join(display(cells[s][m]) for m in MODELS)+' |')
     q4_recorded=sum(cells[s]['Qwen4-35B-A3B']['generation_records'] for s in cells)
     lines+=['','GPT文字和部分调色已显示可行性；Emu文字10/12、调色9/13。Emu移除1/12，GEdit姿态2/9、移除0/9、背景1/10。小样本是后续验证方向，不能作SOTA结论。',
-            '',('Qwen4本轮尚无结果，等待空闲8卡，不以历史验证结果替代。' if not q4_recorded else f'Qwen4已有{q4_recorded}/500条生成记录，完整判定以表格为准。')+'SFT暂缓，RL暂停。',
+            '',data['qwen4_generation_progress']['stage_label']+f"；已保存回答{data['qwen4_generation_progress']['saved_completions']}/500，程序执行记录{q4_recorded}/500，完整判定以表格为准。SFT暂缓，RL暂停。",
             '','## 官方任务类型','']
     for s in plan['benchmarks']:
         lines+=['### '+s,'','| 官方类型 | GPT | Qwen4 | Qwen-Image |','|---|---|---|---|']
