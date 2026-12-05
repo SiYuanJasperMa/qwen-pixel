@@ -174,6 +174,17 @@ def deterministic(rows, references, root):
             result['models'][m][k+'_mean'] = statistics.mean(values) if values else None
         correct = [v['whole_frame_unchanged_pixel_fraction'] for v in selected if v['strict_success']]
         result['models'][m]['unchanged_fraction_successful_edits_mean'] = statistics.mean(correct) if correct else None
+    result['paired_common_outputs'] = {}
+    for first, second in [('GPT-6.1-Sol','Qwen-Image-2.1'),('Qwen4-35B-A3B','GPT-6.1-Sol'),('Qwen4-35B-A3B','Qwen-Image-2.1')]:
+        common=[r['task']['id'] for r in rows if r['task']['id']+'|'+first in per_case and r['task']['id']+'|'+second in per_case]
+        both=[case for case in common if per_case[case+'|'+first]['strict_success'] and per_case[case+'|'+second]['strict_success']]
+        result['paired_common_outputs'][first+' vs '+second]={'common_output_cases':len(common),'both_strict_success_cases':len(both),'models':{}}
+        for model in [first,second]:
+            values=[per_case[c+'|'+model] for c in common]
+            result['paired_common_outputs'][first+' vs '+second]['models'][model]={
+                'rgb_mae_0_1_mean':statistics.mean(v['rgb_mae_0_1'] for v in values) if values else None,
+                'whole_frame_unchanged_pixel_fraction_mean':statistics.mean(v['whole_frame_unchanged_pixel_fraction'] for v in values) if values else None,
+                'unchanged_fraction_both_successful_edits_mean':statistics.mean(per_case[c+'|'+model]['whole_frame_unchanged_pixel_fraction'] for c in both) if both else None}
     return result
 
 
@@ -279,7 +290,7 @@ def render(data, site):
     body+='<div class="notice">最高优先级：多 benchmark 的 zero-shot 能力比较。SFT 暂缓，RL 暂停。Qwen4 原 GPU 资源 Job 已停止；此轮尚未开始 GPU 推理，等待空闲8卡。ChartSync 图片下载受阻，列为后续补充。</div>' if not any(data['cells'][s]['Qwen4-35B-A3B']['generation_records'] for s in data['benchmarks']) else '<div class="notice">最高优先级：多 benchmark 的 zero-shot 能力比较。SFT 暂缓，RL 暂停。Qwen4 真实推理进度见表格。</div>'
     body+='<section id="radar"><h2>统一严格成功率</h2><div class="chart"><img src="benchmark_radar.png" alt="五套benchmark雷达图"></div><p>每套固定100题，按官方类别均衡覆盖。只给五轴完整的模型画闭合曲线；不完整模型只显示已完成轴的独立点。Qwen4待测，不填零。</p><div class="scroll"><table><tr><th>Benchmark</th>'+''.join('<th>'+m+'</th>' for m in MODELS)+'</tr>'+overall+'</table></div><p>四维均≥4/5且完整目标范围才成功。方法失败留在分母，服务/未知结果待核查。本轮为固定子集筛查；分布不同于官方全集，不能直接对照榜单宣称SOTA。</p><p><a href="benchmark_radar.svg">SVG</a> · <a href="benchmark_radar.pdf">PDF</a> · <a href="progress.json">机读结果</a> · <a href="REPORT.md">中文报告</a></p></section>'
     body+='<section id="types"><h2>按官方编辑类型拆解</h2>'+categories+'</section>'
-    body+='''<section id="boundary"><h2>当前证据支持什么？</h2><div class="panel"><p><b>GPT-6.1-Sol已能做：</b>文字重写、部分调色、规则明确的局部像素修改。Emu文字编辑10/12，调色9/13，属于值得继续验证的方向。</p><p><b>需要生成新内容的编辑更难：</b>Emu移除1/12；GEdit人物姿态2/9、主体移除0/9、背景替换1/10。已有案例显示边缘分割、遮挡补全、解剖形变和摄影真实感会同时失分；具体原因以原图、程序和判分案例为证。</p><p><b>Qwen4能否做、能接近谁：</b>等待本轮相同500题结果，当前没有实测排名。历史200题不能混入本轮雷达。</p><p><b>论文收敛方向：</b>优先验证Emu官方text任务完整测试范围，并检查GEdit文字/调色类型；不要把全部调色或局部编辑都当作容易。相同小样本优势尚无SOTA证据。</p><p><b>训练recipe下一步：</b>以独立非测试源构造文字替换、数字修改、区域调色与结构保持监督，保留源图依赖和执行验证。测试全集仅用于最终评估；继续利用旧训练库存，但不按这500题答案构造训练数据。当前不启动SFT/RL。</p></div></section>'''
+    body+='''<section id="boundary"><h2>当前证据支持什么？</h2><div class="panel"><p><b>GPT-6.1-Sol已能做：</b>文字重写、部分调色、规则明确的局部像素修改。Emu文字编辑10/12，调色9/13，属于值得继续验证的方向。</p><p><b>需要生成新内容的编辑更难：</b>Emu移除1/12；GEdit人物姿态2/9、主体移除0/9、背景替换1/10。已有案例显示边缘分割、遮挡补全、解剖形变和摄影真实感会同时失分；具体原因以原图、程序和判分案例为证。</p><p><b>Qwen4能否做、能接近谁：</b>以本轮相同500题完整结果为准。未完成时保持待测；历史200题不能混入本轮雷达。</p><p><b>论文收敛方向：</b>候选主范围为Emu官方text完整测试分类，当前导出534题；GEdit的text_change分类99题作交叉验证。先完成500题比较，再冻结后续正式实验范围。不要把全部调色或局部编辑都当作容易。相同小样本优势尚无SOTA证据。</p><p><b>训练recipe下一步：</b>以独立非测试源构造文字替换、数字修改、区域调色与结构保持监督，保留源图依赖和执行验证。测试全集仅用于最终评估；继续利用旧训练库存，但不按这500题答案构造训练数据。当前不启动SFT/RL。</p></div></section>'''
     body+='<section id="examples"><h2>原图、输出与裁判理由</h2><p>以下按指定任务类型/成功或失败展示案例，再按case ID固定hash选例。仅作说明，不参与测试抽样、筛题或分母计算。</p>'+examples_html+'</section>'
     body+='<details><summary>配对差异与不确定性</summary><div class="scroll"><table><tr><th>Benchmark</th><th>比较</th><th>成功率差</th><th>源图分组 bootstrap 95% CI</th><th>McNemar p</th></tr>'+pairs+'</table></div><p>完整同题配对；p值为探索性、未做多重比较校正。重复源图另报分组bootstrap区间，不以少数题宣称显著优势。</p></details>'
     body+='<details><summary>MagicBrush真值像素误差</summary><div class="scroll"><table><tr><th>模型</th><th>已评分产图覆盖</th><th>RGB MAE ↓</th><th>RGB RMSE ↓</th><th>PSNR ↑</th></tr>'+pixel+'</table></div><p>RGB归一化到[0,1]；在源图画布上计算。无输出题不纳入像素均值，覆盖数另列。像素误差不是语义成功率。全图相同比例仅保留为描述性统计，不能冒充正确未编辑区域的保持得分。</p></details>'
@@ -350,7 +361,7 @@ def build(plan, output):
                 lo,hi=v['paired_source_cluster_bootstrap_ci95']
                 lines.append(f'| {s} | {label} | {100*v["difference"]:+.1f} | [{100*lo:+.1f}, {100*hi:+.1f}] | {v["mcnemar_exact_two_sided_p"]:.6g} |')
     lines+=['','## 收敛建议','',
-            '优先验证Emu官方text完整测试范围，并核查GEdit文字和调色任务；所有该类型题必须纳入，不按答对筛选。正式SOTA比较使用官方指标、完整范围和可访问的强基线。',
+            '候选主范围为Emu官方text完整测试分类（当前导出534题）；GEdit的text_change分类99题作交叉验证。先完成本轮500题比较，再冻结后续正式范围。所有该类型题必须纳入，不按答对筛选。正式SOTA比较使用官方指标、完整范围和可访问的强基线。',
             '','训练数据以独立源图构造文字/数字替换、局部调色和结构保持监督，按同类任务筛选旧库存，执行验证与源图依赖检查保留。测试图、指令和答案不进入SFT/RL。',
             '','## 统计与限制','',
             '完整同题结果报告探索性McNemar p及源图分组bootstrap 95% CI；小类别不据此宣称优胜。GPT系裁判偏差尚需独立裁判/人工核验。',
