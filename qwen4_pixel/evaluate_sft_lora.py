@@ -18,7 +18,7 @@ CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
 sys.path.insert(0, str(CODE / 'scripts'))
 sys.path.insert(0, str(CODE / 'benchmarks/five_suite_20261128'))
-from qwen4_pixel.io import conversation, encode, sha, write  # noqa: E402
+from qwen4_pixel.io import configure, conversation, encode, sha, write  # noqa: E402
 from qwen4_pixel.evaluate_benchmarks import execute, frozen_prompts  # noqa: E402
 
 PROTOCOL = 'radar_official_source_only_single_completion_8192_v1'
