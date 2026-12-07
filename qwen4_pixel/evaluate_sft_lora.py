@@ -108,13 +108,14 @@ def generate(args):
                 'max_new_tokens': args.max_new_tokens, 'max_model_len': 16384, 'image_max_pixels': 262144,
                 'transformers_version': transformers.__version__, 'tensor_parallel': args.tensor_parallel,
                 'placement_strategy': 'tensor_parallel', 'visible_gpu_count': args.tensor_parallel,
+                'gpu_memory_utilization': args.gpu_memory_utilization,
                 'script_sha256': sha(__file__), 'stage': 'generate', 'python': sys.version.split()[0],
                 'merge_receipt': json.loads((args.model / 'merge_receipt.json').read_text())}
     write(args.output / 'eval_run.json', identity)
     from vllm import LLM, SamplingParams
     engine = LLM(model=model_path, trust_remote_code=True, dtype='bfloat16',
                  tensor_parallel_size=args.tensor_parallel, max_model_len=16384,
-                 gpu_memory_utilization=.90, max_num_seqs=args.batch_size,
+                 gpu_memory_utilization=args.gpu_memory_utilization, max_num_seqs=args.batch_size,
                  max_num_batched_tokens=4096, enforce_eager=True,
                  kv_cache_dtype='auto', attention_config={'indexer_kv_dtype': 'bf16'},
                  enable_prefix_caching=True,
@@ -223,6 +224,7 @@ def main():
     p.add_argument('--batch-size', type=int, default=16)
     p.add_argument('--max-new-tokens', type=int, default=8192)
     p.add_argument('--expected-count', type=int, default=500)
+    p.add_argument('--gpu-memory-utilization', type=float, default=.90)
     args = p.parse_args()
     {'export': export, 'merge': merge, 'generate': generate, 'execute': run_execute}[args.stage](args)
 
