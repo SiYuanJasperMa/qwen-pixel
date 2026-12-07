@@ -3,6 +3,7 @@ import argparse
 import collections
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -227,7 +228,7 @@ target_extent_score, target_extent_complete (boolean), pass (boolean), reason.
 '''
 
 
-def judge(task, output, plan, root):
+def judge(task, output, plan, root, raw_destination=None):
     from api_probe import native_call
     from PIL import Image
     with Image.open(task['image']) as image:
@@ -247,6 +248,10 @@ def judge(task, output, plan, root):
                                    reasoning_effort='low', image_first=True,
                                    system_message='You are an impartial image-edit quality evaluator. Return JSON scores only.',
                                    prompt_template=JUDGE_PROMPT, extra_images=[('Image 2 is the edited result.', dst)])
+    if raw_destination is not None:
+        write(raw_destination, {'raw_reply': raw, 'call_metadata': metadata,
+                               'source_sha256': task['source_sha256'], 'output_sha256': sha(output),
+                               'judge_model': plan['judge_model'], 'at': time.time()})
     decoder, scores = json.JSONDecoder(), None
     for i, char in enumerate(raw):
         if char == '{':
@@ -274,13 +279,24 @@ def score_once(plan, args, tasks):
     def one(model, task):
         destination = args.root / 'scores' / model / (task['id'] + '.json')
         old = read(destination)
+        lock = destination.with_suffix('.started.json')
         if old:
             if old['source_sha256'] != task['source_sha256'] or old['instruction'] != task['instruction']:
                 raise ValueError('Existing score is bound to another input')
-            return
+            if old.get('status') != 'score_pending' or time.time() - old.get('at', time.time()) < 120:
+                return
+            archive = destination.parent / 'attempts' / task['id'] / str(time.time_ns())
+            archive.mkdir(parents=True)
+            for previous in [destination, lock, destination.with_suffix('.raw.json')]:
+                if previous.exists():
+                    previous.replace(archive / previous.name)
         generation = read(args.root / 'generation' / model / 'cases' / task['id'] / 'result.json')
         if not generation:
             return
+        if any(generation.get(k) != task[k] for k in ['id', 'source_sha256', 'instruction']):
+            raise ValueError('Executed output belongs to another input')
+        if generation.get('model') != model:
+            raise ValueError('Executed output belongs to another model')
         record = {key: task[key] for key in ['id', 'benchmark', 'edit_type', 'source_group', 'source_sha256', 'instruction']}
         record.update(model=model, at=time.time())
         output = generation.get('image')
@@ -304,16 +320,16 @@ def score_once(plan, args, tasks):
                 write(destination, record | cached_score | {'score_cache_source': str(historical),
                       'score_cache_sha256': sha(historical), 'status': 'judged'})
                 return
-        lock = destination.with_suffix('.started.json')
         if lock.exists():
             return  # A previous or concurrent judge call is never replayed.
         write(lock, {'at': time.time(), 'model': model, 'case': task['id'], 'calls': 1})
         try:
-            write(destination, record | judge(task, output, plan, args.root) | {'status': 'judged', 'output': output})
+            write(destination, record | judge(task, output, plan, args.root,
+                  destination.with_suffix('.raw.json')) | {'status': 'judged', 'output': output})
         except Exception as exc:
             write(destination, record | {'status': 'score_pending', 'error_type': type(exc).__name__, 'error': str(exc)[:500]})
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        pending = [pool.submit(one, model, task) for model in plan['models'] for task in tasks]
+        pending = [pool.submit(one, model, task) for model in dict.fromkeys(plan['models']) for task in tasks]
         for future in as_completed(pending):
             future.result()
 
@@ -344,13 +360,20 @@ def main():
     elif args.role == 'image':
         generate_image(plan, args, tasks)
     else:
-        while True:
-            score_once(plan, args, tasks)
-            from benchmark_radar.report import build
-            summary = build(plan)
-            if summary['complete']:
-                break
-            time.sleep(args.interval)
+        with (args.root / '.scorer.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SystemExit('A scorer already owns this evaluation root')
+            while True:
+                score_once(plan, args, tasks)
+                from benchmark_radar.report import build
+                summary = build(plan)
+                print(json.dumps({'stage': 'scorer', 'updated_at': time.time(),
+                                  'complete': summary['complete']}), flush=True)
+                if summary['complete']:
+                    break
+                time.sleep(args.interval)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,309 @@
+"""Refresh the data-production panel and the combined SFT loss chart on the static page, then read back."""
+import datetime
+import glob
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from html import escape
+
+os.environ.setdefault('HF_HOME', str(Path(__file__).resolve().parent / 'runtime' / 'hf'))
+os.environ.setdefault('HF_HUB_DISABLE_XET', '1')
+
+import requests
+from huggingface_hub import HfApi
+
+RUNS = Path('/mnt/bn/embodied-lf3/masiyuan/qwen_pixel/benchmarks/five_suite_20261128/runs')
+BASE = RUNS / 'data_production_cpu_v6_20261207'
+SFT = RUNS / 'qwen4_standard_sft_20261207'
+REPO = 'HuggingFriends/qwen-pixel-live'
+PUBLIC = 'https://huggingfriends-qwen-pixel-live.static.hf.space'
+TOTAL_STEPS = 2515
+RUN_SPECS = [('lora_full_v1', 'LoRA 秩 16 · H20×8', '#83c5ed'),
+             ('lora_r64_full_v1', 'LoRA 秩 64 · A800×8', '#f4a261')]
+sys.path.insert(0, str(RUNS / 'code_releases/75d766b324cd4c8cde4b95b77f41ac4f3b65238c'))
+from benchmark_radar.publish import html_payload  # noqa: E402
+
+TRAINING_JS = r"""
+<script>(()=>{const W=760,H=300,L=48,R=14,T=34,B=32;
+function draw(d){const s=document.getElementById('sft-loss-svg');if(!s)return;const runs=d.runs||[];if(!runs.some(r=>r.points&&r.points.length)){s.innerHTML='<text x="10" y="20" fill="#9caec2" font-size="13">还没有训练步记录</text>';return;}
+let lo=Infinity,hi=-Infinity;for(const r of runs){for(const p of (r.points||[])){lo=Math.min(lo,p[1]);hi=Math.max(hi,p[1]);}for(const m of (r.moving_average||[])){lo=Math.min(lo,m[1]);hi=Math.max(hi,m[1]);}}
+lo=Math.floor(lo*20)/20;hi=Math.ceil(hi*20)/20;const span=(hi-lo)||0.1;const x=v=>L+(W-L-R)*v/d.total_steps,y=v=>T+(H-T-B)*(1-(v-lo)/span);
+let out='';for(let g=0;g<=4;g++){const v=lo+span*g/4,yy=y(v);out+=`<line x1="${L}" x2="${W-R}" y1="${yy}" y2="${yy}" stroke="#2a3c52" stroke-width="1"/><text x="${L-6}" y="${yy+4}" fill="#9caec2" font-size="11" text-anchor="end">${v.toFixed(2)}</text>`;}
+for(let g=0;g<=5;g++){const st=d.total_steps*g/5,xx=x(st);out+=`<text x="${xx}" y="${H-8}" fill="#9caec2" font-size="11" text-anchor="middle">${Math.round(st)}</text>`;}
+out+=`<text x="${(L+W-R)/2}" y="${H-0}" fill="#9caec2" font-size="11" text-anchor="middle"> </text>`;
+runs.forEach((r,i)=>{const pts=r.points||[],ma=r.moving_average||[];const lx=L+i*190;
+out+=`<line x1="${lx}" x2="${lx+22}" y1="${T-16}" y2="${T-16}" stroke="${r.color}" stroke-width="3"/><text x="${lx+28}" y="${T-12}" fill="#e7edf4" font-size="12">${r.label}</text>`;
+if(pts.length>1)out+='<polyline fill="none" stroke="'+r.color+'" stroke-width="0.8" opacity="0.22" points="'+pts.map(p=>x(p[0]).toFixed(1)+','+y(p[1]).toFixed(1)).join(' ')+'"/>';
+if(ma.length>1)out+='<polyline fill="none" stroke="'+r.color+'" stroke-width="2.6" points="'+ma.map(p=>x(p[0]).toFixed(1)+','+y(p[1]).toFixed(1)).join(' ')+'"/>';
+const last=ma[ma.length-1]||pts[pts.length-1];if(last)out+=`<circle cx="${x(last[0])}" cy="${y(last[1])}" r="4" fill="${r.color}"/>`;});
+s.innerHTML=out;}
+function fill(d){(d.runs||[]).forEach(r=>{const set=(id,v)=>{const e=document.getElementById(r.key+'-'+id);if(e)e.textContent=v;};set('step',r.step.toLocaleString()+' / '+d.total_steps.toLocaleString());set('loss',r.latest_loss.toFixed(4));set('mean',r.mean_last10.toFixed(4));set('speed',r.seconds_per_step.toFixed(2));set('eta',r.remaining);set('ckpt',r.checkpoints.length?r.checkpoints.map(c=>c.toLocaleString()).join(', '):'尚未保存');set('state',r.state);});const u=document.getElementById('sft-updated');if(u)u.textContent=d.updated_cst;draw(d);}
+const embedded=document.getElementById('sft-training-data');if(embedded){try{fill(JSON.parse(embedded.textContent));}catch(e){}}
+const b=document.getElementById('sft-refresh');if(b)b.onclick=async()=>{b.disabled=true;try{const r=await fetch('sft-training.json?ts='+Date.now());if(!r.ok)throw Error('读取失败');fill(await r.json());}catch(e){b.textContent='读取失败，点击重试';}finally{b.disabled=false;}};})();</script>"""
+
+
+def run_state(key, label, color):
+    state = {'key': key, 'label': label, 'color': color, 'points': [], 'moving_average': [], 'step': 0,
+             'latest_loss': 0.0, 'mean_last10': 0.0, 'mean_first10': 0.0, 'seconds_per_step': 0.0,
+             'remaining': '未知', 'checkpoints': [], 'state': 'unknown'}
+    life = SFT / f'lifecycle_{key}.json'
+    if life.exists():
+        state['state'] = json.loads(life.read_text())['status']
+    runs = sorted(glob.glob(str(SFT / f'runs/{key}/v*')))
+    if runs:
+        run = runs[-1]
+        rows = [json.loads(l) for l in open(run + '/logging.jsonl') if l.strip()]
+        pts = [(int(r['global_step/max_steps'].split('/')[0]), float(r['loss'])) for r in rows
+               if isinstance(r, dict) and 'loss' in r]
+        if pts:
+            state['points'] = pts
+            state['moving_average'] = [[s, round(sum(v for _, v in pts[max(0, i - 19):i + 1]) / len(pts[max(0, i - 19):i + 1]), 4)]
+                                       for i, (s, _) in enumerate(pts) if i >= 4]
+            state.update(step=pts[-1][0], latest_loss=pts[-1][1],
+                         mean_last10=sum(v for _, v in pts[-10:]) / len(pts[-10:]),
+                         mean_first10=sum(v for _, v in pts[:10]) / len(pts[:10]))
+            last = [r for r in rows if isinstance(r, dict) and 'train_speed(s/it)' in r]
+            if last:
+                try:
+                    state['seconds_per_step'] = float(last[-1]['train_speed(s/it)'])
+                except (TypeError, ValueError):
+                    pass
+                state['remaining'] = str(last[-1].get('remaining_time', '未知'))
+        state['checkpoints'] = sorted(int(d.split('-')[1]) for d in os.listdir(run) if d.startswith('checkpoint-'))
+    return state
+
+
+def training_section(d):
+    data = json.dumps(d, ensure_ascii=False).replace('</', '<\\/')
+    cards = ''
+    for r in d['runs']:
+        ckpt = ', '.join(str(c) for c in r['checkpoints']) or '尚未保存'
+        cards += (
+            f'<h3 style="margin:14px 0 8px;color:{r["color"]}">{r["label"]}</h3>'
+            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px">'
+            f'<article><small>训练步数</small><strong id="{r["key"]}-step" style="font-size:25px">{r["step"]} / {d["total_steps"]}</strong>'
+            f'<small>进程状态：<span id="{r["key"]}-state">{r["state"]}</span></small></article>'
+            f'<article><small>最新 loss</small><strong id="{r["key"]}-loss" style="font-size:25px">{r["latest_loss"]:.4f}</strong><small>单步 loss 会随样本波动</small></article>'
+            f'<article><small>最近 10 步平均 loss</small><strong id="{r["key"]}-mean" style="font-size:25px">{r["mean_last10"]:.4f}</strong>'
+            f'<small>前 10 步平均 {r["mean_first10"]:.4f}</small></article>'
+            f'<article><small>速度</small><strong id="{r["key"]}-speed" style="font-size:25px">{r["seconds_per_step"]:.2f}</strong><small>秒 / 步</small></article>'
+            f'<article><small>预计剩余</small><strong id="{r["key"]}-eta" style="font-size:19px">{r["remaining"]}</strong><small>按当前速度估算</small></article>'
+            f'<article><small>已保存 checkpoint</small><strong id="{r["key"]}-ckpt" style="font-size:19px">{ckpt}</strong><small>每 250 步保存一次</small></article>'
+            '</div>')
+    return (
+        '<section id="sft-training" style="border:1px solid var(--line);border-radius:14px;background:var(--card);padding:20px;margin:24px 0">'
+        '<h2 style="margin:0 0 6px">Qwen4 训练进度 · LoRA 秩 16 与秩 64 对比（ms-swift / FSDP2）</h2>'
+        '<p style="margin:0 0 12px">两组使用同一份 20,120 行冻结训练集、相同训练设置，各训练 1 轮；秩 16 约 6,300 万可训练参数，秩 64 约为其四倍。'
+        f'数据快照：<span id="sft-updated">{d["updated_cst"]}</span> <button id="sft-refresh" type="button">刷新训练数据</button></p>'
+        '<svg id="sft-loss-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 300" width="100%" '
+        'style="max-width:760px;display:block;margin:6px auto 0" role="img" aria-label="两组 LoRA 训练 loss 曲线"></svg>'
+        '<p style="margin:6px 0 0"><small>横轴为训练步数；粗线为 20 步滑动平均，细线为每步 loss。</small></p>'
+        + cards +
+        '<p style="margin:14px 0 0"><small>全参数 Megatron 的小规模实测在分配梯度缓冲区时显存不足（N-gram 大表的冻结设置未生效），尚未跑通。'
+        'A800 上的基线全参数训练已于 12-07 16:26 停止在 163 步，没有保存 checkpoint。</small></p>'
+        f'<script type="application/json" id="sft-training-data">{data}</script>{TRAINING_JS}</section>'
+    )
+
+
+def evaluation_panel():
+    path = SFT / 'eval/specs.json'
+    if not path.is_file():
+        return '', None
+    tasks = [json.loads(line) for line in (RUNS / 'radar_bench500_v1/inputs/tasks.jsonl').read_text().splitlines() if line.strip()]
+    case_ids = {task['id'] for task in tasks}
+    rows = []
+    for spec in json.loads(path.read_text()):
+        output = RUNS / 'radar_bench500_v1/generation' / spec['name']
+        generated = sum((output / 'cases' / case / 'call_metadata.json').is_file()
+                        and (output / 'cases' / case / 'visible_answer.txt').is_file()
+                        and not (output / 'cases' / case / 'input_mismatch.json').exists() for case in case_ids)
+        scores = [json.loads(p.read_text()) for case in case_ids
+                  if (p := RUNS / 'radar_bench500_v1/scores' / spec['name'] / (case + '.json')).is_file()]
+        judged = sum(s.get('status') == 'judged' for s in scores)
+        method_failures = sum(s.get('status') == 'method_failure' for s in scores)
+        resolved = judged + method_failures
+        pending = sum(s.get('status') == 'score_pending' for s in scores)
+        success = sum(s.get('status') == 'judged' and s.get('image_pass') is True for s in scores)
+        results = [json.loads(p.read_text()) for case in case_ids
+                   if (p := output / 'cases' / case / 'result.json').is_file()]
+        executed = sum(r.get('status') in {'generated', 'method_failure'} for r in results)
+        images = sum(r.get('status') == 'generated' and bool(r.get('image')) for r in results)
+        lives = sorted(SFT.glob('lifecycle_eval_' + spec['tag'] + '_generate_v*.json'))
+        life = json.loads(lives[-1].read_text()) if lives else {}
+        marker = output / 'generation_exit.json'
+        done = json.loads(marker.read_text()) if marker.is_file() else {}
+        if resolved == len(case_ids):
+            stage = '评测完成'
+        elif executed:
+            stage = '流水式生成、执行、评分' if generated < len(case_ids) else '生成完成，执行与评分中'
+        elif done.get('exit_code') == 0 and done.get('stage') == 'execute':
+            stage = '程序执行完成'
+        elif done.get('exit_code') == 0 and done.get('stage') == 'generate':
+            stage = '答案生成完成，待执行'
+        elif life.get('status') == 'failed':
+            stage = '生成失败，待处理'
+        elif life.get('status') in ('starting', 'running'):
+            stage = '生成答案' if (output / 'model_ready.json').is_file() else '引擎初始化'
+        else:
+            stage = '尚未启动'
+        rows.append({'name': spec['name'], 'label': spec.get('label', spec['name']),
+                     'job_run_id': spec.get('job', [None])[0], 'generated': generated,
+                     'scheduled': len(case_ids), 'executed': executed, 'produced_images': images,
+                     'judged': judged, 'method_failures': method_failures, 'resolved': resolved,
+                     'score_pending': pending, 'strict_successes': success,
+                     'strict_success_rate': success / len(case_ids) if resolved == len(case_ids) else None,
+                     'stage': stage})
+    data = {'observed_at': time.time(), 'runs': rows}
+    body = ''.join('<tr><td>' + escape(row['label']) + '</td><td>' + str(row['generated']) + ' / ' + str(row['scheduled'])
+                   + '</td><td>' + str(row['executed']) + ' / ' + str(row['scheduled'])
+                   + '</td><td>' + str(row['judged']) + '</td><td>' + str(row['method_failures'])
+                   + '</td><td>' + str(row['score_pending']) + '</td><td>' + str(row['strict_successes'])
+                   + ('（' + f'{100 * row["strict_success_rate"]:.1f}%' + '）' if row['strict_success_rate'] is not None else '（评测未完成）')
+                   + '</td><td>' + escape(row['stage']) + '</td></tr>' for row in rows)
+    section = ('<section id="checkpoint-evaluation" style="border:1px solid var(--line);border-radius:14px;background:var(--card);padding:20px;margin:24px 0">'
+               '<h2 style="margin:0 0 8px">Qwen4 checkpoint 评测进度</h2>'
+               '<p>两组各使用 H20×8 与 vLLM，测试相同的 500 个固定样本。答案落盘后立即并发执行、评分。程序失败计入已解决样本；服务错误保持待评分。完整成功率和多边形仅在全部评分完成后发布。</p>'
+               '<div style="overflow-x:auto"><table><thead><tr><th>模型</th><th>答案生成</th><th>程序执行</th><th>图像已评分</th><th>程序失败</th><th>评分待重试</th><th>严格成功</th><th>当前阶段</th></tr></thead><tbody>' + body + '</tbody></table></div></section>')
+    return section, data
+
+
+def main():
+    snap = json.loads((BASE / 'monitor_snapshot.json').read_text())
+    framework = json.loads((BASE / 'framework_note.json').read_text())['text'] if (BASE / 'framework_note.json').exists() else ''
+    framework = framework.replace('两组完整训练都在进行中', '的训练进度见下方')
+    cst = datetime.timezone(datetime.timedelta(hours=8))
+    date = datetime.datetime.fromtimestamp(snap['observed_at'], cst).strftime('%Y-%m-%d %H:%M:%S')
+    token = re.search(r'hf_[A-Za-z0-9]{20,}', Path('/home/tiger/.trae/skills/hf-static-pages/SKILL.md').read_text()).group(0)
+    session = requests.Session()
+    def main_ref():
+        response = session.get('https://hf-mirror.com/api/spaces/' + REPO + '/refs',
+                               params={'ts': time.time_ns()},
+                               headers={'Authorization': 'Bearer ' + token, 'Cache-Control': 'no-cache'}, timeout=30)
+        response.raise_for_status()
+        branches = [b for b in response.json()['branches'] if b['name'] == 'main']
+        if len(branches) != 1 or not branches[0].get('targetCommit'):
+            raise RuntimeError('Website main ref is missing or ambiguous')
+        return branches[0]['targetCommit']
+    main_before = main_ref()
+    # Mirror metadata is cached and can disagree with the real branch head; build on the
+    # page that the static host actually serves for main, with a cache-busting query.
+    html = session.get(PUBLIC + '/index.html?ts=' + str(int(time.time())), timeout=30).content.decode('utf-8')
+    if 'id="data-production-v6"' not in html:
+        html = session.get('https://hf-mirror.com/spaces/' + REPO + '/resolve/a625cd79c02d6714d0c60f0a23fdcc7d2ec5fb33/index.html',
+                           timeout=30).content.decode('utf-8')
+    html = re.sub(r'(<span id="dp-v6-date">)[^<]*(</span>)', lambda m: m.group(1) + date + m.group(2), html, count=1)
+    producers = snap.get('producer_processes')
+    workers = snap.get('configured_workers')
+    if producers and workers:
+        html = re.sub(r'CPU-only · \d+ 个进程 × \d+ 路构造并发 · 图像执行同时 \d+ 路。',
+                      f'CPU-only · {producers} 个生产进程 · 共 {workers} 路构造并发。', html, count=1)
+        html = re.sub(r'CPU-only · \d+ 个生产进程 · 共 \d+ 路构造并发。',
+                      f'CPU-only · {producers} 个生产进程 · 共 {workers} 路构造并发。', html, count=1)
+    html = re.sub(r'(<strong id="dp-v6-replies" style="font-size:25px">)[^<]*(</strong>)',
+                  lambda m: m.group(1) + str(snap['completed_teacher_replies']) + m.group(2), html, count=1)
+    html = re.sub(r'(<strong id="dp-v6-candidates" style="font-size:25px">)[^<]*(</strong>)',
+                  lambda m: m.group(1) + str(snap['unique_image_verified_candidates']) + m.group(2), html, count=1)
+    html = re.sub(r'(<span id="dp-v6-final">)[^<]*(</span>)',
+                  lambda m: m.group(1) + str(snap['final_qualified_rows']) + m.group(2), html, count=1)
+    html = re.sub(r'Qwen4 八卡全量 SFT 最近训练记录：step \d+，loss [0-9.]+（[^）]*）；当前使用冻结训练集，计划 1 轮。单个 batch 的 loss 用于记录进度。',
+                  '当前训练进度见下方「Qwen4 训练进度」。', html, count=1)
+    if framework:
+        block = f'<p id="dp-v6-framework" style="margin-bottom:0">{framework}</p>'
+        if 'id="dp-v6-framework"' in html:
+            html = re.sub(r'<p id="dp-v6-framework"[^>]*>.*?</p>', lambda m: block, html, count=1, flags=re.S)
+        else:
+            start = html.index('<section id="data-production-v6"')
+            end = html.index('</section>', start)
+            html = html[:end] + block + html[end:]
+    training = {'total_steps': TOTAL_STEPS,
+                'updated_cst': datetime.datetime.fromtimestamp(time.time(), cst).strftime('%Y-%m-%d %H:%M:%S'),
+                'runs': [run_state(*spec) for spec in RUN_SPECS]}
+    section = training_section(training)
+    # The rank-64 run used to have its own panel; it now lives in the combined chart.
+    html = re.sub(r'<section id="sft-training-r64".*?</section>', '', html, count=1, flags=re.S)
+    if 'id="sft-training"' in html:
+        html = re.sub(r'<section id="sft-training".*?</section>', lambda m: section, html, count=1, flags=re.S)
+    else:
+        html = html.replace('<section id="radar">', section + '<section id="radar">', 1)
+    eval_section, eval_data = evaluation_panel()
+    if eval_section:
+        if 'id="checkpoint-evaluation"' in html:
+            html = re.sub(r'<section id="checkpoint-evaluation".*?</section>', lambda m: eval_section, html, count=1, flags=re.S)
+        else:
+            html = html.replace('<section id="radar">', eval_section + '<section id="radar">', 1)
+    radar = BASE / 'web/publish/sft-radar.png'
+    if radar.is_file():
+        summary = json.loads((BASE / 'web/publish/sft-radar.json').read_text())
+        rates = {m: {s: summary['cells'][s][m]['strict_success_rate'] for s in summary['benchmarks']} for m in summary.get('plotted_models', [])}
+        rows = ''.join('<tr><td>' + m + '</td>' + ''.join(
+            '<td>' + (f'{100 * rates[m][s]:.0f}%' if rates[m][s] is not None else '待完成') + '</td>' for s in summary['benchmarks']) + '</tr>'
+            for m in summary.get('plotted_models', []))
+        head = ''.join('<th>' + s + '</th>' for s in summary['benchmarks'])
+        section = ('<section id="sft-radar" style="border:1px solid var(--line);border-radius:14px;background:var(--card);padding:20px;margin:24px 0">'
+                   '<h2 style="margin:0 0 6px">微调后的 Qwen4 与基线模型对比（多 benchmark 严格成功率）</h2>'
+                   '<p style="margin:0 0 10px">每套 benchmark 100 个固定官方测试样本，单次调用；虚线为原有三个模型，实线为 LoRA 微调后的 Qwen4。'
+                   '严格成功要求四项评分均不低于 4/5 且目标区域完整。</p>'
+                   '<img src="sft-radar.png" alt="微调模型与基线模型的多 benchmark 雷达图" style="width:min(100%,820px);display:block;margin:0 auto">'
+                   '<table style="border-collapse:collapse;margin-top:10px;font-size:14px"><tr><th></th>' + head + '</tr>' + rows + '</table></section>')
+        if 'id="sft-radar"' in html:
+            html = re.sub(r'<section id="sft-radar".*?</section>', lambda m: section, html, count=1, flags=re.S)
+        else:
+            html = html.replace('<section id="radar">', section + '<section id="radar">', 1)
+    if 'href="#sft-training"' not in html:
+        html = html.replace('<a href="#data-production-v6">', '<a href="#sft-training">训练进度</a><a href="#data-production-v6">', 1)
+    public = {'observed_at': snap['observed_at'], 'updated_cst': date, 'input_tasks': 3852,
+              'configured_workers': workers, 'producer_processes': producers,
+              'completed_teacher_replies': snap['completed_teacher_replies'],
+              'unique_image_verified_candidates': snap['unique_image_verified_candidates'],
+              'final_qualified_rows': snap['final_qualified_rows'], 'record_states': snap['record_states'],
+              'record_states_observed_at': snap.get('record_states_observed_at'),
+              'candidate_mode_counts': snap.get('candidate_mode_counts', {}),
+              'resume': {'state': snap.get('status', 'unknown'), 'tag': snap.get('resume_tag'),
+                         'rate_limited': any(s.get('rate_limited', False) for s in snap['shards'])},
+              'current_frozen_sft_rows': 20120, 'current_rft_rows': 11353, 'current_ti_rows': 8767}
+    out = BASE / 'web/publish'
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'index.html').write_text(html)
+    (out / 'data-production-v6.json').write_text(json.dumps(public, ensure_ascii=False, indent=2) + '\n')
+    (out / 'sft-training.json').write_text(json.dumps(training, ensure_ascii=False) + '\n')
+    if eval_data is not None:
+        (out / 'sft-evaluation.json').write_text(json.dumps(eval_data, ensure_ascii=False, indent=2) + '\n')
+    api = HfApi(endpoint='https://hf-mirror.com', token=token)
+    info = api.upload_folder(repo_id=REPO, repo_type='space', folder_path=str(out),
+                             allow_patterns=['index.html', 'data-production-v6.json', 'sft-training.json', 'sft-evaluation.json', 'sft-radar.png', 'sft-radar.json'],
+                             commit_message='Refresh data production and combined SFT loss chart')
+    checks = {}
+    names = ['data-production-v6.json', 'sft-training.json', 'index.html']
+    if eval_data is not None:
+        names.append('sft-evaluation.json')
+    for name in names:
+        expected = (out / name).read_bytes()
+        for attempt in range(6):  # the static host rebuilds asynchronously after a commit
+            got = session.get(PUBLIC + '/' + name + '?ts=' + str(int(time.time() * 1000)), headers={'Cache-Control': 'no-cache'}, timeout=30)
+            got.raise_for_status()
+            payload = html_payload(got.content, REPO) if name == 'index.html' else got.content
+            same = payload == expected
+            if not same and name == 'index.html':
+                # Hosting also injects social meta tags whose wording can change; ignore them.
+                strip = lambda s: re.sub(rb'<meta (?:property="og:[^"]*"|name="twitter:[^"]*")[^>]*>', b'', s)
+                same = strip(payload) == strip(expected)
+            if same:
+                break
+            time.sleep(15)
+        else:
+            raise SystemExit('public readback differs after retries: ' + name)
+        checks[name] = {'bytes': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()}
+    main_after = main_ref()
+    receipt = {'at': time.time(), 'commit': info.oid, 'main_ref_before': main_before,
+               'main_ref_after': main_after, 'checks': checks, 'url': PUBLIC + '/index.html'}
+    (BASE / 'web/publish_receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    print(json.dumps({'commit': info.oid, 'candidates': public['unique_image_verified_candidates'],
+                      'steps': {r['key']: r['step'] for r in training['runs']}, 'verified': True}))
+
+
+if __name__ == '__main__':
+    main()

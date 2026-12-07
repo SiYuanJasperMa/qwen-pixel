@@ -17,7 +17,7 @@ def build(plan, extras):
     root = Path(plan['root'])
     benchmarks = plan['benchmarks']
     tasks = [json.loads(line) for line in (root / 'inputs/tasks.jsonl').read_text().splitlines() if line.strip()]
-    models = plan['models'] + [m['name'] for m in extras]
+    models = list(dict.fromkeys(plan['models'] + [m['name'] for m in extras]))
     grouped = {suite: [t for t in tasks if t['benchmark'] == suite] for suite in benchmarks}
     cells = {}
     for suite, rows in grouped.items():
