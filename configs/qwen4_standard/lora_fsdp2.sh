@@ -12,7 +12,9 @@ export MODELSCOPE_CACHE="${SFT_RUNTIME}/modelscope"
 export XDG_CACHE_HOME="${SFT_RUNTIME}/cache"
 export TRITON_CACHE_DIR="${SFT_RUNTIME}/triton"
 export TORCH_EXTENSIONS_DIR="${SFT_RUNTIME}/torch_extensions"
-export TMPDIR="${SFT_RUNTIME}/tmp"
+# Unix sockets used by dataset workers have a 108-byte path limit; keep IPC on a short local path.
+export TMPDIR="${SFT_TMPDIR:-/tmp/qsft_$$}"
+mkdir -p "$TMPDIR"
 export PYTORCH_ALLOC_CONF=expandable_segments:True
 export NCCL_CUMEM_ENABLE=0
 export OMP_NUM_THREADS=8
@@ -24,7 +26,7 @@ export CUDA_VISIBLE_DEVICES="${SFT_GPUS:-0,1,2,3,4,5,6,7}"
 # CUDA 13 compat libraries on local disk (dereferenced) so the loader never falls back.
 if [ -n "${SFT_CUDA_COMPAT:-}" ]; then
     LOCAL_COMPAT="${SFT_LOCAL_COMPAT:-/tmp/qwen4_cuda_compat_$(id -u)_$$}"
-    trap 'rm -rf "$LOCAL_COMPAT"' EXIT
+    trap 'rm -rf "$LOCAL_COMPAT" "$TMPDIR"' EXIT
     mkdir -p "$LOCAL_COMPAT"
     for attempt in 1 2 3 4 5; do cp -fL "${SFT_CUDA_COMPAT}"/*.so* "$LOCAL_COMPAT"/ 2>/dev/null && break; sleep 2; done
     [ "$(ls "$LOCAL_COMPAT"/libcuda.so.1 "$LOCAL_COMPAT"/libnvidia-ptxjitcompiler.so.1 2>/dev/null | wc -l)" = 2 ] || { echo "CUDA compat staging failed" >&2; exit 1; }
