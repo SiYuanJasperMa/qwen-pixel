@@ -57,19 +57,33 @@ def resource_gate(plan, plan_path):
     config = plan['sft'].get('native_trainer', {})
     path = config.get('resource_verification')
     if not path:
-        raise ValueError('Fresh direct evidence of an authorized idle eight-GPU target is required')
+        raise ValueError('Fresh direct evidence of an authorized available eight-GPU target is required')
     value = json.loads((plan_path.parent / path).read_text())
+    mode = value.get('availability_mode', 'idle')
+    if mode == 'elastic_keepalive':
+        available = value.get('verified_available_gpu_count')
+        if (plan.get('keepalive_policy') != 'preserve_elastic_keepalive'
+                or value.get('only_verified_elastic_standby') is not True):
+            raise ValueError('Elastic standby availability lacks current authorization/evidence')
+    elif mode == 'idle':
+        available = value.get('verified_idle_gpu_count')
+    else:
+        raise ValueError('Unknown GPU availability policy')
     if (value.get('control_plane') != plan['control_plane']
             or value.get('job_run_id') != plan['training_job']
             or value.get('trial_id') != plan['trial_id']
             or value.get('pod_name') != plan['pod_name']
-            or value.get('verified_idle_gpu_count') != 8):
-        raise ValueError('Resource verification does not bind the current idle eight-GPU target')
+            or available != 8):
+        raise ValueError('Resource verification does not bind the current available eight-GPU target')
     age = (datetime.now(timezone.utc) - datetime.fromisoformat(value['checked_at'].replace('Z', '+00:00'))).total_seconds()
     if not 0 <= age <= 300:
         raise ValueError('Resource verification is stale; read the target again before launch')
     if os.environ.get('MERLIN_JOB_ID') != plan['training_job'] or os.environ.get('ARNOLD_TRIAL_ID') != plan['trial_id']:
         raise ValueError('The training process is not on the verified current resource')
+
+
+def stage(name, rank):
+    print(json.dumps({'stage': name, 'rank': rank, 'at': time.time()}), flush=True)
 
 
 def assistant_loss(hidden, weight, labels, chunk_size):
@@ -328,6 +342,7 @@ def main():
             error = exc
     collective_check(control, error, 'Native core weight loading failed')
     dist.barrier(group=control)
+    stage('native_core_loaded', rank)
     owner.weight.data = owner.weight.data.to(device)
     native.requires_grad_(True)
     model = loss_model(native, args.ce_chunk_size)
@@ -348,6 +363,7 @@ def main():
         if (any(p.is_meta for p in module.parameters(recurse=False))
                 or any(b.is_meta for b in module.buffers(recurse=False))):
             module.to_empty(device=device, recurse=False)
+    stage('fsdp_constructing', rank)
     model = FSDP(model, ignored_modules=[owner], device_id=device,
         auto_wrap_policy=functools.partial(transformer_auto_wrap_policy, transformer_layer_cls=wrap_types),
         param_init_fn=initialize_empty, sync_module_states=True, use_orig_params=False,
@@ -355,6 +371,7 @@ def main():
         mixed_precision=MixedPrecision(param_dtype=torch.bfloat16, reduce_dtype=torch.float32,
                                        buffer_dtype=torch.float32), limit_all_gathers=True,
         backward_prefetch=None, forward_prefetch=False)
+    stage('fsdp_constructed', rank)
     apply_activation_checkpointing(model,
         checkpoint_wrapper_fn=functools.partial(checkpoint_wrapper, checkpoint_impl=CheckpointImpl.NO_REENTRANT),
         check_fn=lambda m: type(m) in layer_types)
@@ -403,9 +420,13 @@ def main():
             error = exc
         collective_check(control, error, 'Frozen row encoding failed')
         batch = {k: v.to(device) if torch.is_tensor(v) else v for k, v in batch.items()}
+        if offset == 0:
+            stage('first_forward_begin', rank)
         loss = model(**batch)
         error = None if loss.device.type == 'cuda' and torch.isfinite(loss) else ValueError('Invalid CUDA loss')
         collective_check(control, error, 'Native model forward failed')
+        if offset == 0:
+            stage('first_backward_begin', rank)
         loss.backward()
         step = offset + 1
         lr = args.lr * min(1., step / args.warmup_steps) * (
@@ -413,6 +434,8 @@ def main():
         for group in basic.param_groups:
             group['lr'] = lr
         owned.lr = lr
+        if offset == 0:
+            stage('first_optimizer_begin', rank)
         update = optimizer.step()
         if step == 1:
             deltas = [sum(float((p.detach().reshape(-1)[:128] - before).abs().sum())
