@@ -8,6 +8,7 @@ set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 export HF_ENDPOINT=https://hf-mirror.com
 export HF_HOME="${SFT_RUNTIME}/hf"
+export MODELSCOPE_CACHE="${SFT_RUNTIME}/modelscope"
 export XDG_CACHE_HOME="${SFT_RUNTIME}/cache"
 export TRITON_CACHE_DIR="${SFT_RUNTIME}/triton"
 export TORCH_EXTENSIONS_DIR="${SFT_RUNTIME}/torch_extensions"
@@ -15,9 +16,11 @@ export TMPDIR="${SFT_RUNTIME}/tmp"
 export PYTORCH_ALLOC_CONF=expandable_segments:True
 export NCCL_CUMEM_ENABLE=0
 export OMP_NUM_THREADS=8
+export IMAGE_MAX_TOKEN_NUM=256
+export IMAGE_MIN_TOKEN_NUM=256
 export CUDA_DEVICE_MAX_CONNECTIONS=1
 export NGRAM_EMBEDDING_CPU_OFFLOAD=1
-mkdir -p "$HF_HOME" "$XDG_CACHE_HOME" "$TRITON_CACHE_DIR" "$TORCH_EXTENSIONS_DIR" "$TMPDIR"
+mkdir -p "$MODELSCOPE_CACHE" "$HF_HOME" "$XDG_CACHE_HOME" "$TRITON_CACHE_DIR" "$TORCH_EXTENSIONS_DIR" "$TMPDIR"
 "${SFT_PYTHON}" -m torch.distributed.run --nproc_per_node=8 --master_port="${SFT_PORT:-29621}" --module swift.cli.sft \
     --model "${MODEL_DIR}" \
     --dataset "${DATA_FILE}" \
