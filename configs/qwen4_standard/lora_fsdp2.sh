@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${SFT_PYTHON:?Set the validated framework Python executable}"
+: "${MODEL_DIR:?Set the pinned native Qwen4 directory}"
+: "${DATA_FILE:?Set the frozen converted train or smoke64 file}"
+: "${OUTPUT_DIR:?Set a fresh cloud checkpoint directory}"
+: "${SFT_RUNTIME:?Set a cloud runtime/cache directory}"
+export PYTHONDONTWRITEBYTECODE=1
+export HF_ENDPOINT=https://hf-mirror.com
+export HF_HOME="${SFT_RUNTIME}/hf"
+export XDG_CACHE_HOME="${SFT_RUNTIME}/cache"
+export TRITON_CACHE_DIR="${SFT_RUNTIME}/triton"
+export TORCH_EXTENSIONS_DIR="${SFT_RUNTIME}/torch_extensions"
+export TMPDIR="${SFT_RUNTIME}/tmp"
+export PYTORCH_ALLOC_CONF=expandable_segments:True
+export NCCL_CUMEM_ENABLE=0
+export OMP_NUM_THREADS=8
+export CUDA_DEVICE_MAX_CONNECTIONS=1
+export NGRAM_EMBEDDING_CPU_OFFLOAD=1
+mkdir -p "$HF_HOME" "$XDG_CACHE_HOME" "$TRITON_CACHE_DIR" "$TORCH_EXTENSIONS_DIR" "$TMPDIR"
+"${SFT_PYTHON}" -m torch.distributed.run --nproc_per_node=8 --master_port="${SFT_PORT:-29621}" --module swift.cli.sft \
+    --model "${MODEL_DIR}" \
+    --dataset "${DATA_FILE}" \
+    --output_dir "${OUTPUT_DIR}" \
+    --tuner_type lora \
+    --model_type qwen4_moe \
+    --template qwen4_moe \
+    --torch_dtype bfloat16 \
+    --lora_rank 16 \
+    --lora_alpha 32 \
+    --lora_dropout 0.0 \
+    --target_modules all-linear \
+    --freeze_llm false \
+    --freeze_vit false \
+    --freeze_aligner false \
+    --experts_impl grouped_mm \
+    --attn_impl sdpa \
+    --learning_rate 0.0001 \
+    --per_device_train_batch_size 1 \
+    --gradient_accumulation_steps 1 \
+    --num_train_epochs 1 \
+    --max_length 8192 \
+    --max_pixels 262144 \
+    --enable_thinking false \
+    --loss_scale default \
+    --gradient_checkpointing false \
+    --fsdp fsdp2 \
+    --padding_free false \
+    --packing false \
+    --split_dataset_ratio 0 \
+    --eval_strategy no \
+    --save_strategy steps \
+    --save_steps 100 \
+    --save_only_model false \
+    --logging_steps 1 \
+    --dataloader_num_workers 2 \
+    --dataset_num_proc 4 \
+    --warmup_ratio 0.03 \
+    --lr_scheduler_type cosine \
+    --seed 42 \
+    --data_seed 42 \
+    --report_to tensorboard \
+    "$@"

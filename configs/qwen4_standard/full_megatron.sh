@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${SFT_PYTHON:?Set the validated framework Python executable}"
+: "${MODEL_DIR:?Set the pinned native Qwen4 directory}"
+: "${DATA_FILE:?Set the frozen converted train or smoke64 file}"
+: "${OUTPUT_DIR:?Set a fresh cloud checkpoint directory}"
+: "${SFT_RUNTIME:?Set a cloud runtime/cache directory}"
+export PYTHONDONTWRITEBYTECODE=1
+export HF_ENDPOINT=https://hf-mirror.com
+export HF_HOME="${SFT_RUNTIME}/hf"
+export XDG_CACHE_HOME="${SFT_RUNTIME}/cache"
+export TRITON_CACHE_DIR="${SFT_RUNTIME}/triton"
+export TORCH_EXTENSIONS_DIR="${SFT_RUNTIME}/torch_extensions"
+export TMPDIR="${SFT_RUNTIME}/tmp"
+export PYTORCH_ALLOC_CONF=expandable_segments:True
+export NCCL_CUMEM_ENABLE=0
+export OMP_NUM_THREADS=8
+export CUDA_DEVICE_MAX_CONNECTIONS=1
+export NGRAM_EMBEDDING_CPU_OFFLOAD=0
+mkdir -p "$HF_HOME" "$XDG_CACHE_HOME" "$TRITON_CACHE_DIR" "$TORCH_EXTENSIONS_DIR" "$TMPDIR"
+"${SFT_PYTHON}" -m torch.distributed.run --nproc_per_node=8 --master_port="${SFT_PORT:-29621}" --module swift.cli._megatron.sft \
+    --model "${MODEL_DIR}" \
+    --dataset "${DATA_FILE}" \
+    --output_dir "${OUTPUT_DIR}" \
+    --tuner_type full \
+    --model_type qwen4_moe \
+    --template qwen4_moe \
+    --torch_dtype bfloat16 \
+    --freeze_llm false \
+    --freeze_vit false \
+    --freeze_aligner false \
+    --tensor_model_parallel_size 8 \
+    --expert_model_parallel_size 1 \
+    --pipeline_model_parallel_size 1 \
+    --sequence_parallel true \
+    --micro_batch_size 1 \
+    --global_batch_size 8 \
+    --optimizer adam \
+    --optimizer_cpu_offload true \
+    --optimizer_offload_fraction 1.0 \
+    --use_distributed_optimizer true \
+    --lr 1e-05 \
+    --num_train_epochs 1 \
+    --max_length 8192 \
+    --max_pixels 262144 \
+    --enable_thinking false \
+    --loss_scale default \
+    --recompute_granularity full \
+    --recompute_method uniform \
+    --recompute_num_layers 1 \
+    --mtp_num_layers 0 \
+    --moe_permute_fusion true \
+    --moe_aux_loss_coeff 0.001 \
+    --padding_free false \
+    --packing false \
+    --split_dataset_ratio 0 \
+    --no_save_optim false \
+    --no_save_rng false \
+    --dataloader_num_workers 2 \
+    --dataset_num_proc 4 \
+    --seed 42 \
+    --data_seed 42 \
+    --report_to tensorboard \
+    --save_steps 100 \
+    --logging_steps 1 \
+    --weight_decay 0.01 \
+    --adam_beta2 0.999 \
+    --lr_warmup_iters 76 \
+    --min_lr 1e-06 \
+    "$@"
