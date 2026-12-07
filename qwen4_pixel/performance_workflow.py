@@ -55,6 +55,7 @@ def main():
     parser.add_argument('--plan', type=Path, required=True)
     parser.add_argument('--no-launch', action='store_true')
     parser.add_argument('--hardware', choices=['h20', 'a800'], default='h20')
+    parser.add_argument('--retry-init', action='store_true')
     args = parser.parse_args()
     suffix = '' if args.hardware == 'h20' else '_a800'
     ROOT = SFT / ('eval/performance_graph_r64' + suffix)
@@ -69,6 +70,13 @@ def main():
                         key=lambda p: p.stat().st_mtime)
         life = read(states[-1]) if states else None
         output = ROOT / 'generation'
+        if (life and life.get('status') == 'unverified_terminated' and args.retry_init
+                and len(states) < 2):
+            if list(output.glob('cases/*/call_started.json')):
+                raise ValueError('Do not replay any already started performance call')
+            if output.exists():
+                output.rename(ROOT / f'initialization_attempt_{len(states)}')
+            life = None
         if life:
             status['state'] = life['status']
             if life['status'] == 'complete' and life.get('exit_code') == 0:
@@ -90,7 +98,7 @@ def main():
                 status['state'] = 'waiting_for_free_evaluation_gpus'
             else:
                 tasks = prepare_inputs(plan)
-                runtime = SFT / ('runtime/' + tag)
+                runtime = Path(plan.get('runtime_directory', SFT / 'runtime')) / tag
                 rootfs = RUNS / 'qwen4_runtime/vllm_qwen4_image/rootfs'
                 python = RUNS / 'qwen4_runtime/vllm_image_runner_v2/python3.14'
                 argv = ['bash', str(CODE / 'configs/qwen4_standard/run_vllm_runtime.sh'), str(python), '-u',

@@ -52,7 +52,11 @@ def run_state(key, label, color, total_steps=2515):
              'latest_loss': None, 'mean_last10': None, 'mean_first10': None, 'seconds_per_step': 0.0,
              'remaining': '未知', 'checkpoints': [], 'state': 'unknown', 'total_steps': total_steps,
              'mean_last100': None, 'mean_previous100': None, 'last100_delta': None}
+    run_root = SFT / 'runs'
     if key == 'lora_r128_e2':
+        plan = SFT / 'main_experiment_plan.json'
+        if plan.exists():
+            run_root = Path(json.loads(plan.read_text()).get('runs_directory', run_root))
         workflow = SFT / 'main_workflow_status.json'
         if workflow.exists():
             progress = json.loads(workflow.read_text())
@@ -61,7 +65,7 @@ def run_state(key, label, color, total_steps=2515):
     life = SFT / f'lifecycle_{key}.json'
     if life.exists():
         state['state'] = json.loads(life.read_text())['status']
-    runs = sorted(glob.glob(str(SFT / f'runs/{key}/v*')))
+    runs = sorted(glob.glob(str(run_root / f'{key}/v*')))
     if runs:
         run = runs[-1]
         rows = [json.loads(l) for l in open(run + '/logging.jsonl') if l.strip()]

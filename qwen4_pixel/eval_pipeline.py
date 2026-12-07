@@ -90,7 +90,7 @@ def advance(spec, code_release, do_launch=True, earlier=None):
     tag, name = spec['tag'], spec['name']
     job = tuple(spec.get('job', JOB))
     report = {'name': name, 'at': time.time(), 'job_run_id': job[0], '_generate_launched': False}
-    merged = SFT / spec['merged']
+    merged = Path(spec.get('merged_directory', SFT / spec['merged']))
     adapter = SFT / spec['adapter']
     script = Path(code_release) / 'qwen4_pixel/evaluate_sft_lora.py'
     # 1) export + merge

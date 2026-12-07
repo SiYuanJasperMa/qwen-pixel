@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import subprocess
 import sys
+import shlex
 import time
 
 CODE = Path(__file__).resolve().parents[1]
@@ -48,7 +49,7 @@ def life(stage):
 
 
 def native_receipt(plan, phase, last_step, first_step=1):
-    roots = sorted((SFT / 'runs' / phase).glob('v*'))
+    roots = sorted((Path(plan.get('runs_directory', SFT / 'runs')) / phase).glob('v*'))
     if not roots:
         raise ValueError('Native probe output directory is missing')
     run = roots[-1]
@@ -86,15 +87,16 @@ def gpu_ready(plan):
 
 
 def launch_training(plan, plan_path, stage, run, extra):
-    runtime = SFT / 'runtime' / ('primary_' + stage)
-    runtime.mkdir(parents=True, exist_ok=True)
+    runtime = Path(plan.get('runtime_directory', SFT / 'runtime')) / ('primary_' + stage)
     env = {'SFT_PYTHON': str(SFT / 'env/bin/python'), 'MODEL_DIR': plan['model_directory'],
            'DATA_FILE': plan['training_file'] if stage == 'main' else plan['probe_file'],
-           'OUTPUT_DIR': str(SFT / 'runs' / run), 'SFT_RUNTIME': str(runtime),
+           'OUTPUT_DIR': str(Path(plan.get('runs_directory', SFT / 'runs')) / run), 'SFT_RUNTIME': str(runtime),
            'SFT_CUDA_COMPAT': str(SFT / 'cuda_compat13'),
            'SFT_PORT': str(29643), 'SFT_GPUS': '0,1,2,3,4,5,6,7',
            'QWEN_PIXEL_CODE_RELEASE': str(CODE), 'QWEN_PIXEL_MAIN_PLAN': str(plan_path),
            'QWEN_PIXEL_MAIN_PHASE': stage, 'HF_HUB_DISABLE_XET': '1'}
+    if plan.get('modelscope_shared_cache'):
+        env['SFT_SHARED_MODELSCOPE_CACHE'] = plan['modelscope_shared_cache']
     return launch('primary_r128', stage,
                   ['bash', str(CODE / 'configs/qwen4_standard/lora_fsdp2_r128_e2.sh'), *extra],
                   env, job=tuple(plan['training_job']))
@@ -131,13 +133,52 @@ def register_checkpoints(plan):
                 'adapter': f'main_eval/adapters/r128_step{step}', 'merged': f'main_eval/merged/r128_step{step}',
                 'tag': f'r128_{step}', 'job': node, 'gpu_memory_utilization': .75,
                 'kv_cache_memory_bytes': 8 * 1024 ** 3, 'primary_experiment': True}
+        if plan.get('merged_directory'):
+            spec['merged_directory'] = str(Path(plan['merged_directory']) / f'r128_step{step}')
         spec.update(enforce_eager=not graphs_verified, batch_size=32 if graphs_verified else 16)
         specs.append(spec)
         names.add(name)
         added.append(name)
     if added:
         write(specs_file, specs)
+    cleanup_completed_merges(plan, specs)
     return added
+
+
+def cleanup_completed_merges(plan, specs):
+    """Remove only rebuildable merged copies after their full cohort is scored."""
+    if not plan.get('merged_directory'):
+        return
+    allowed_root = Path(plan['merged_directory']).resolve()
+    for spec in specs:
+        if not spec.get('primary_experiment') or not spec.get('merged_directory'):
+            continue
+        merged = Path(spec['merged_directory']).resolve()
+        if merged.parent != allowed_root or not merged.name.startswith('r128_step'):
+            raise ValueError('Merged-cache cleanup escaped the main experiment directory')
+        weights = list(merged.glob('*.safetensors'))
+        if not weights:
+            continue
+        exited = read(RADAR / 'generation' / spec['name'] / 'generation_exit.json')
+        scores = [read(RADAR / 'scores' / spec['name'] / (task['id'] + '.json'))
+                  for task in [json.loads(l) for l in (RADAR / 'inputs/tasks.jsonl').read_text().splitlines() if l.strip()]]
+        if (not exited or exited.get('exit_code') != 0 or len(scores) != 500
+                or any(not s or s.get('status') not in {'judged', 'method_failure'} for s in scores)):
+            continue
+        source = Path(spec['checkpoint'])
+        adapter = SFT / spec['adapter'] / 'adapter_model.safetensors'
+        if not (source / '.metadata').is_file() or not adapter.is_file():
+            raise ValueError('Cannot remove a merge without its source checkpoint and adapter')
+        script = ('from pathlib import Path; import json,time; p=Path(' + repr(str(merged)) + '); '
+                  'assert p.parent==Path(' + repr(str(allowed_root)) + '); '
+                  'files=list(p.glob("*.safetensors")); size=sum(f.stat().st_size for f in files); '
+                  '[f.unlink() for f in files]; '
+                  '(p/"rebuildable_cache_removed.json").write_text(json.dumps({"at":time.time(),'
+                  '"bytes":size,"source_checkpoint":' + repr(str(source)) + ','
+                  '"all_500_scores_and_original_replies_retained":True})); print(size)')
+        result = remote('python3 -c ' + shlex.quote(script), timeout=60, job=tuple(spec['job']))
+        if result.returncode:
+            raise ValueError('Completed merge-cache cleanup failed: ' + result.stderr[-400:])
 
 
 def advance(plan, plan_path, do_launch):
@@ -154,17 +195,21 @@ def advance(plan, plan_path, do_launch):
         added = register_checkpoints(plan)
         return status | {'state': 'main_' + current['status'], 'main_lifecycle': str(path),
                          'registered_checkpoints': added, 'exit_code': current.get('exit_code')}
-    for stage, run, steps, first in [('probe', 'primary_r128_probe_v1', 8, 1),
-                                     ('resume', 'primary_r128_resume_v1', 8, 5)]:
+    for stage, run, steps, first in [('probe', plan.get('probe_run', 'primary_r128_probe_v1'), 8, 1),
+                                     ('resume', plan.get('resume_run', 'primary_r128_resume_v1'), 8, 5)]:
         current, path = life(stage)
         if current:
             if current['status'] in {'running', 'starting'}:
                 return status | {'state': stage + '_running', 'lifecycle': str(path)}
-            if current['status'] != 'complete' or current.get('exit_code') != 0:
+            if current['status'] == 'complete' and current.get('exit_code') == 0:
+                receipt = native_receipt(plan, run, steps, first)
+                status[stage + '_receipt'] = receipt
+                continue
+            allowed_retry = (stage == 'probe' and plan.get('retry_probe_after_storage_fix')
+                             and current.get('error_type') == 'DiskQuotaExceeded'
+                             and len(list(SFT.glob('lifecycle_eval_primary_r128_probe*.json'))) < 2)
+            if not allowed_retry:
                 return status | {'state': stage + '_failed', 'lifecycle': str(path)}
-            receipt = native_receipt(plan, run, steps, first)
-            status[stage + '_receipt'] = receipt
-            continue
         available, usage = gpu_ready(plan)
         status['gpu_check'] = usage
         if not available or not do_launch:
