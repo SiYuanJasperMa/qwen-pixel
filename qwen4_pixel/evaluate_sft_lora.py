@@ -109,6 +109,7 @@ def generate(args):
                 'transformers_version': transformers.__version__, 'tensor_parallel': args.tensor_parallel,
                 'placement_strategy': 'tensor_parallel', 'visible_gpu_count': args.tensor_parallel,
                 'gpu_memory_utilization': args.gpu_memory_utilization,
+                'kv_cache_memory_bytes': args.kv_cache_memory_bytes,
                 'script_sha256': sha(__file__), 'stage': 'generate', 'python': sys.version.split()[0],
                 'merge_receipt': json.loads((args.model / 'merge_receipt.json').read_text())}
     write(args.output / 'eval_run.json', identity)
@@ -116,6 +117,7 @@ def generate(args):
     engine = LLM(model=model_path, trust_remote_code=True, dtype='bfloat16',
                  tensor_parallel_size=args.tensor_parallel, max_model_len=16384,
                  gpu_memory_utilization=args.gpu_memory_utilization, max_num_seqs=args.batch_size,
+                 kv_cache_memory_bytes=args.kv_cache_memory_bytes,
                  max_num_batched_tokens=4096, enforce_eager=True,
                  kv_cache_dtype='auto', attention_config={'indexer_kv_dtype': 'bf16'},
                  enable_prefix_caching=True,
@@ -225,6 +227,8 @@ def main():
     p.add_argument('--max-new-tokens', type=int, default=8192)
     p.add_argument('--expected-count', type=int, default=500)
     p.add_argument('--gpu-memory-utilization', type=float, default=.90)
+    p.add_argument('--kv-cache-memory-bytes', type=int, default=None,
+                   help='Use a fixed KV cache budget when shared GPU allocations change during profiling')
     args = p.parse_args()
     {'export': export, 'merge': merge, 'generate': generate, 'execute': run_execute}[args.stage](args)
 
