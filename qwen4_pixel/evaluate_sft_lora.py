@@ -98,9 +98,10 @@ def generate(args):
     from PIL import Image
     import transformers
     from transformers import AutoProcessor
-    processor = AutoProcessor.from_pretrained(args.model, trust_remote_code=True)
+    model_path = str(args.model)
+    processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=True)
     processor.image_processor.size = {'shortest_edge': 262144, 'longest_edge': 262144}
-    identity = {'name': args.name, 'backend': 'vllm', 'model': str(args.model), 'tasks_sha256': sha(args.tasks),
+    identity = {'name': args.name, 'backend': 'vllm', 'model': model_path, 'tasks_sha256': sha(args.tasks),
                 'scheduled': args.expected_count, 'case_ids': [t['id'] for t in tasks], 'outputs_per_case': 1,
                 'protocol': PROTOCOL, 'native_encoder': 'Qwen4 reference token IDs', 'reasoning_effort': 'off',
                 'no_target_input': True, 'decode_policy': 'deterministic greedy', 'temperature': 0,
@@ -111,7 +112,7 @@ def generate(args):
                 'merge_receipt': json.loads((args.model / 'merge_receipt.json').read_text())}
     write(args.output / 'eval_run.json', identity)
     from vllm import LLM, SamplingParams
-    engine = LLM(model=args.model, trust_remote_code=True, dtype='bfloat16',
+    engine = LLM(model=model_path, trust_remote_code=True, dtype='bfloat16',
                  tensor_parallel_size=args.tensor_parallel, max_model_len=16384,
                  gpu_memory_utilization=.90, max_num_seqs=args.batch_size,
                  max_num_batched_tokens=4096, enforce_eager=True,
