@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import shutil
 import sys
 import time
 
@@ -48,6 +49,8 @@ def main():
     p.add_argument('--shards', type=int, default=4)
     p.add_argument('--limit', type=int, default=4096)
     p.add_argument('--workers', type=int, default=8)
+    p.add_argument('--reuse-protection', action='store_true')
+    p.add_argument('--stage-assets', action='store_true')
     a = p.parse_args()
     base = a.project / 'benchmarks/five_suite_20261128'
     out = a.out.resolve()
@@ -89,24 +92,36 @@ def main():
             if task['id'].startswith('magicbrush_'):
                 groups.add('magicbrush/image/' + task['id'].split('_')[2])
             excluded.add(task['id'])
-    print(json.dumps({'phase': 'protecting_official_test_and_validation', 'image_paths': len(protected)}), flush=True)
-    with ThreadPoolExecutor(max_workers=a.workers) as pool:
-        keys = list(pool.map(image_keys, sorted(protected)))
-    import pyarrow.parquet as pq
-    validation_rows = 0
-    parquets = sorted((base / 'raw_benchmarks/editval_validation/data').glob('*.parquet'))
-    if not parquets:
-        raise ValueError('Full Emu validation is unavailable')
-    for path in parquets:
-        for batch in pq.ParquetFile(path).iter_batches(batch_size=16, columns=['image']):
-            for row in batch.to_pylist():
-                keys.append(image_keys(io.BytesIO(row['image']['bytes'])))
-                validation_rows += 1
-    exact, near = {x for x, _ in keys}, {x for _, x in keys}
-    protection = {'coverage': coverage, 'path_count': len(protected), 'emu_validation_rows': validation_rows,
-                  'exact_rgb_sha256': sorted(exact), 'dhash64': sorted(near), 'near_duplicate_hamming_threshold': 4,
-                  'protected_source_groups': sorted(groups)}
-    (out / 'inputs/protection.json').write_text(json.dumps(protection) + '\n')
+    protection_path = out / 'inputs/protection.json'
+    if a.reuse_protection:
+        protection = json.loads(protection_path.read_text())
+        if (protection['coverage'] != coverage or protection['path_count'] != len(protected)
+                or protection['protected_source_groups'] != sorted(groups)
+                or protection['emu_validation_rows'] != 2022
+                or protection['near_duplicate_hamming_threshold'] != 4):
+            raise ValueError('Stored full-test protection does not match this experiment')
+        exact, near = set(protection['exact_rgb_sha256']), set(protection['dhash64'])
+        validation_rows = protection['emu_validation_rows']
+        print(json.dumps({'phase': 'reusing_verified_protection', 'image_paths': len(protected)}), flush=True)
+    else:
+        print(json.dumps({'phase': 'protecting_official_test_and_validation', 'image_paths': len(protected)}), flush=True)
+        with ThreadPoolExecutor(max_workers=a.workers) as pool:
+            keys = list(pool.map(image_keys, sorted(protected)))
+        import pyarrow.parquet as pq
+        validation_rows = 0
+        parquets = sorted((base / 'raw_benchmarks/editval_validation/data').glob('*.parquet'))
+        if not parquets:
+            raise ValueError('Full Emu validation is unavailable')
+        for path in parquets:
+            for batch in pq.ParquetFile(path).iter_batches(batch_size=16, columns=['image']):
+                for row in batch.to_pylist():
+                    keys.append(image_keys(io.BytesIO(row['image']['bytes'])))
+                    validation_rows += 1
+        exact, near = {x for x, _ in keys}, {x for _, x in keys}
+        protection = {'coverage': coverage, 'path_count': len(protected), 'emu_validation_rows': validation_rows,
+                      'exact_rgb_sha256': sorted(exact), 'dhash64': sorted(near), 'near_duplicate_hamming_threshold': 4,
+                      'protected_source_groups': sorted(groups)}
+        protection_path.write_text(json.dumps(protection) + '\n')
     counts = collections.Counter()
     pool, seen = [], set()
     source = a.project / 'data/editing_growth_v1/tasks_train.jsonl'
@@ -155,6 +170,28 @@ def main():
                 selected.append(task)
     if not selected:
         raise ValueError('No eligible untried training task remains')
+    asset_map = {}
+    if a.stage_assets:
+        assets = out / 'inputs/assets'
+        assets.mkdir(exist_ok=True)
+        for task in selected:
+            for field in ['image', 'target_image']:
+                if not task.get(field):
+                    continue
+                original = task[field]
+                if original not in asset_map:
+                    raw_hash = digest(original)
+                    staged = assets / (raw_hash + '.png')
+                    if not staged.exists():
+                        shutil.copyfile(original, staged)
+                    if digest(staged) != raw_hash:
+                        raise ValueError('Staged asset hash differs from original')
+                    asset_map[original] = {'path': str(staged), 'sha256': raw_hash,
+                                           'bytes': staged.stat().st_size}
+                task['production_original_' + field] = original
+                task[field] = asset_map[original]['path']
+            task['source_image'] = task['image']
+        (out / 'inputs/asset_mapping.json').write_text(json.dumps(asset_map, indent=2) + '\n')
     legacy = out / 'inputs/legacy_task_ids.jsonl'
     legacy.write_text(''.join(json.dumps({'meta': {'task_id': x}}) + '\n' for x in sorted(excluded) if x))
     shard_meta = []
@@ -170,6 +207,8 @@ def main():
                 'source_inventory': str(source), 'source_inventory_sha256': digest(source),
                 'all_five_test_splits_protected': True, 'full_emu_validation_protected': validation_rows,
                 'protection_sha256': digest(out / 'inputs/protection.json'),
+                'assets_staged': a.stage_assets, 'unique_staged_assets': len({x['path'] for x in asset_map.values()}),
+                'staged_asset_bytes': sum({x['path']: x['bytes'] for x in asset_map.values()}.values()),
                 'legacy_index_sha256': digest(legacy), 'shards': shard_meta,
                 'selection_basis': 'untried training IDs and task families; no benchmark model success filtering',
                 'current_training_data_modified': False, 'final_candidate_audit_required': True}
