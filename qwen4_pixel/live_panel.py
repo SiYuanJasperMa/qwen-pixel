@@ -91,6 +91,25 @@ def run_state(key, label, color, total_steps=2515):
                 except (TypeError, ValueError):
                     pass
                 state['remaining'] = str(last[-1].get('remaining_time', '未知'))
+            if key == 'lora_r128_e2' and state['step'] < total_steps:
+                # Swift's cumulative average includes the several-minute first-step
+                # warmup. Estimate from recent elapsed-time differences instead.
+                samples = [r for r in rows if isinstance(r, dict) and 'loss' in r and 'elapsed_time' in r]
+                if len(samples) < 10:
+                    state['seconds_per_step'] = 0.0
+                    state['remaining'] = '积累稳定步速中'
+                else:
+                    def seconds(text):
+                        return sum(float(value) * {'d': 86400, 'h': 3600, 'm': 60, 's': 1}[unit]
+                                   for value, unit in re.findall(r'(\d+(?:\.\d+)?)\s*([dhms])', text))
+                    recent = samples[max(1, len(samples) - 50):]
+                    first, final = recent[0], recent[-1]
+                    steps = int(final['global_step/max_steps'].split('/')[0]) - int(first['global_step/max_steps'].split('/')[0])
+                    speed = (seconds(final['elapsed_time']) - seconds(first['elapsed_time'])) / steps
+                    if speed > 0:
+                        state['seconds_per_step'] = speed
+                        remaining = int((total_steps - state['step']) * speed)
+                        state['remaining'] = f'约 {remaining // 3600} 小时 {(remaining % 3600) // 60} 分钟'
         state['checkpoints'] = sorted(int(d.split('-')[1]) for d in os.listdir(run) if d.startswith('checkpoint-'))
     state['state_label'] = {'main_running': '训练中', 'main_complete': '训练完成',
         'main_launch_requested': '启动中', 'resume_running': '恢复验证中',
