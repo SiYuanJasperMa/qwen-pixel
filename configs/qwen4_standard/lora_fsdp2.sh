@@ -20,7 +20,15 @@ export IMAGE_MAX_TOKEN_NUM=256
 export IMAGE_MIN_TOKEN_NUM=256
 export CUDA_DEVICE_MAX_CONNECTIONS=1
 export CUDA_VISIBLE_DEVICES="${SFT_GPUS:-0,1,2,3,4,5,6,7}"
-if [ -n "${SFT_CUDA_COMPAT:-}" ]; then export LD_LIBRARY_PATH="${SFT_CUDA_COMPAT}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi
+# The node image ships an older CUDA 12.9 compat libcuda in the loader cache. Keep our
+# CUDA 13 compat libraries on local disk (dereferenced) so the loader never falls back.
+if [ -n "${SFT_CUDA_COMPAT:-}" ]; then
+    LOCAL_COMPAT="${SFT_LOCAL_COMPAT:-/tmp/qwen4_cuda_compat_$(id -u)}"
+    mkdir -p "$LOCAL_COMPAT"
+    cp -fL "${SFT_CUDA_COMPAT}"/*.so* "$LOCAL_COMPAT"/
+    export LD_LIBRARY_PATH="${LOCAL_COMPAT}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+"${SFT_PYTHON}" -c 'import os, torch; assert torch.cuda.is_available() and torch.cuda.device_count() == 8, "eight CUDA GPUs must be visible before launch"; print("preflight", torch.cuda.get_device_name(0), torch.cuda.device_count(), flush=True)'
 export NGRAM_EMBEDDING_CPU_OFFLOAD=1
 mkdir -p "$MODELSCOPE_CACHE" "$HF_HOME" "$XDG_CACHE_HOME" "$TRITON_CACHE_DIR" "$TORCH_EXTENSIONS_DIR" "$TMPDIR"
 "${SFT_PYTHON}" -m torch.distributed.run --nproc_per_node=8 --master_port="${SFT_PORT:-29621}" --module swift.cli.sft \
