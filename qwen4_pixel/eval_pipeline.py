@@ -4,6 +4,7 @@ import glob
 import json
 import subprocess
 import time
+import hashlib
 from pathlib import Path
 
 RUNS = Path('/mnt/bn/embodied-lf3/masiyuan/qwen_pixel/benchmarks/five_suite_20261128/runs')
@@ -105,8 +106,14 @@ def advance(spec, code_release, do_launch=True, earlier=None):
         if not do_launch:
             report['merge'] = 'not_started'
             return report
-        run = sorted(p for p in (SFT / 'runs' / spec['run']).iterdir() if p.name.startswith('v'))[-1]
-        checkpoint = run / f'checkpoint-{spec["step"]}' / 'pytorch_model_fsdp_0'
+        if spec.get('checkpoint'):
+            checkpoint = Path(spec['checkpoint'])
+            marker_path = Path(spec['source_marker'])
+            if hashlib.sha256(marker_path.read_bytes()).hexdigest() != spec['source_marker_sha256']:
+                raise ValueError('Checkpoint ready marker changed')
+        else:
+            run = sorted(p for p in (SFT / 'runs' / spec['run']).iterdir() if p.name.startswith('v'))[-1]
+            checkpoint = run / f'checkpoint-{spec["step"]}' / 'pytorch_model_fsdp_0'
         if not (checkpoint / '.metadata').is_file():
             report['merge'] = 'checkpoint_missing: ' + str(checkpoint)
             return report
@@ -156,6 +163,15 @@ def advance(spec, code_release, do_launch=True, earlier=None):
         if output.exists():
             report['generate'] = 'stale_output_needs_review: ' + str(output)
             return report
+        if spec.get('primary_experiment'):
+            check = remote('nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits',
+                           timeout=30, job=job)
+            free = [int(line.split(',')[1].strip()) for line in check.stdout.splitlines()
+                    if len(line.split(',')) == 2 and line.split(',')[0].strip().isdigit()]
+            required_free = 32 * 1024 if not spec.get('enforce_eager', True) else 24 * 1024
+            if check.returncode or len(free) != 8 or min(free) < required_free:
+                report['generate'] = 'waiting_for_gpu_memory'
+                return report
         runtime = SFT / 'runtime' / f'eval_{tag}_vllm'
         ipc = f'/dev/shm/qw4-sft-{tag}'
         for sub in ['hf', 'cache', 'cuda', 'torch_extensions', 'triton', 'vllm', 'inductor']:
@@ -173,10 +189,12 @@ def advance(spec, code_release, do_launch=True, earlier=None):
                'VLLM_WORKER_MULTIPROC_METHOD': 'spawn'}
         python = str(RUNS / 'qwen4_runtime/vllm_image_runner_v2/python3.14')
         args = ['--stage', 'generate', '--model', str(merged), '--name', name, '--tasks', str(RADAR / 'inputs/tasks.jsonl'),
-                '--output', str(output), '--runtime', str(runtime), '--tensor-parallel', '8', '--batch-size', '16',
+                '--output', str(output), '--runtime', str(runtime), '--tensor-parallel', '8',
+                '--batch-size', str(spec.get('batch_size', 16)),
                 # The node is shared with another evaluation; leave room for its per-GPU allocation.
                 '--gpu-memory-utilization', str(spec.get('gpu_memory_utilization', 0.75)),
                 '--kv-cache-memory-bytes', str(spec.get('kv_cache_memory_bytes', 8 * 1024 ** 3))]
+        args.append('--enforce-eager' if spec.get('enforce_eager', True) else '--no-enforce-eager')
         # The node's loader cache holds an older CUDA 12.9 compat libcuda; stage our CUDA 13
         # compat libraries on local disk so they are always found first.
         compat = SFT / 'cuda_compat13'

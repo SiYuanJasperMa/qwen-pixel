@@ -24,6 +24,7 @@ PUBLIC = 'https://huggingfriends-qwen-pixel-live.static.hf.space'
 TOTAL_STEPS = 2515
 RUN_SPECS = [('lora_full_v1', 'LoRA 秩 16 · H20×8', '#83c5ed'),
              ('lora_r64_full_v1', 'LoRA 秩 64 · A800×8', '#f4a261')]
+SMOOTH_WINDOW = 100
 sys.path.insert(0, str(RUNS / 'code_releases/75d766b324cd4c8cde4b95b77f41ac4f3b65238c'))
 from benchmark_radar.publish import html_payload  # noqa: E402
 
@@ -41,15 +42,22 @@ if(pts.length>1)out+='<polyline fill="none" stroke="'+r.color+'" stroke-width="0
 if(ma.length>1)out+='<polyline fill="none" stroke="'+r.color+'" stroke-width="2.6" points="'+ma.map(p=>x(p[0]).toFixed(1)+','+y(p[1]).toFixed(1)).join(' ')+'"/>';
 const last=ma[ma.length-1]||pts[pts.length-1];if(last)out+=`<circle cx="${x(last[0])}" cy="${y(last[1])}" r="4" fill="${r.color}"/>`;});
 s.innerHTML=out;}
-function fill(d){(d.runs||[]).forEach(r=>{const set=(id,v)=>{const e=document.getElementById(r.key+'-'+id);if(e)e.textContent=v;};set('step',r.step.toLocaleString()+' / '+d.total_steps.toLocaleString());set('loss',r.latest_loss.toFixed(4));set('mean',r.mean_last10.toFixed(4));set('speed',r.seconds_per_step.toFixed(2));set('eta',r.remaining);set('ckpt',r.checkpoints.length?r.checkpoints.map(c=>c.toLocaleString()).join(', '):'尚未保存');set('state',r.state);});const u=document.getElementById('sft-updated');if(u)u.textContent=d.updated_cst;draw(d);}
+function fill(d){(d.runs||[]).forEach(r=>{const set=(id,v)=>{const e=document.getElementById(r.key+'-'+id);if(e)e.textContent=v;};set('step',r.step.toLocaleString()+' / '+(r.total_steps||d.total_steps).toLocaleString());set('loss',r.step?r.latest_loss.toFixed(4):'待首步');set('mean',r.step?r.mean_last10.toFixed(4):'待首步');set('smooth',r.mean_last100===null?'待积累':r.mean_last100.toFixed(4));set('trend',r.last100_delta===null?'待积累':(r.last100_delta>0?'+':'')+r.last100_delta.toFixed(4));set('speed',r.step?r.seconds_per_step.toFixed(2):'待首步');set('eta',r.remaining);set('ckpt',r.checkpoints.length?r.checkpoints.map(c=>c.toLocaleString()).join(', '):'尚未保存');set('state',r.state);});const u=document.getElementById('sft-updated');if(u)u.textContent=d.updated_cst;draw(d);}
 const embedded=document.getElementById('sft-training-data');if(embedded){try{fill(JSON.parse(embedded.textContent));}catch(e){}}
 const b=document.getElementById('sft-refresh');if(b)b.onclick=async()=>{b.disabled=true;try{const r=await fetch('sft-training.json?ts='+Date.now());if(!r.ok)throw Error('读取失败');fill(await r.json());}catch(e){b.textContent='读取失败，点击重试';}finally{b.disabled=false;}};})();</script>"""
 
 
-def run_state(key, label, color):
+def run_state(key, label, color, total_steps=2515):
     state = {'key': key, 'label': label, 'color': color, 'points': [], 'moving_average': [], 'step': 0,
-             'latest_loss': 0.0, 'mean_last10': 0.0, 'mean_first10': 0.0, 'seconds_per_step': 0.0,
-             'remaining': '未知', 'checkpoints': [], 'state': 'unknown'}
+             'latest_loss': None, 'mean_last10': None, 'mean_first10': None, 'seconds_per_step': 0.0,
+             'remaining': '未知', 'checkpoints': [], 'state': 'unknown', 'total_steps': total_steps,
+             'mean_last100': None, 'mean_previous100': None, 'last100_delta': None}
+    if key == 'lora_r128_e2':
+        workflow = SFT / 'main_workflow_status.json'
+        if workflow.exists():
+            progress = json.loads(workflow.read_text())
+            state['state'] = progress['state']
+            state['remaining'] = '待当前评测结束' if progress['state'] == 'waiting_for_baseline_evaluation' else '待实测'
     life = SFT / f'lifecycle_{key}.json'
     if life.exists():
         state['state'] = json.loads(life.read_text())['status']
@@ -61,11 +69,16 @@ def run_state(key, label, color):
                if isinstance(r, dict) and 'loss' in r]
         if pts:
             state['points'] = pts
-            state['moving_average'] = [[s, round(sum(v for _, v in pts[max(0, i - 19):i + 1]) / len(pts[max(0, i - 19):i + 1]), 4)]
+            state['moving_average'] = [[s, round(sum(v for _, v in pts[max(0, i - SMOOTH_WINDOW + 1):i + 1]) / len(pts[max(0, i - SMOOTH_WINDOW + 1):i + 1]), 4)]
                                        for i, (s, _) in enumerate(pts) if i >= 4]
             state.update(step=pts[-1][0], latest_loss=pts[-1][1],
                          mean_last10=sum(v for _, v in pts[-10:]) / len(pts[-10:]),
                          mean_first10=sum(v for _, v in pts[:10]) / len(pts[:10]))
+            if len(pts) >= 100:
+                state['mean_last100'] = sum(v for _, v in pts[-100:]) / 100
+            if len(pts) >= 200:
+                state['mean_previous100'] = sum(v for _, v in pts[-200:-100]) / 100
+                state['last100_delta'] = state['mean_last100'] - state['mean_previous100']
             last = [r for r in rows if isinstance(r, dict) and 'train_speed(s/it)' in r]
             if last:
                 try:
@@ -85,26 +98,26 @@ def training_section(d):
         cards += (
             f'<h3 style="margin:14px 0 8px;color:{r["color"]}">{r["label"]}</h3>'
             '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px">'
-            f'<article><small>训练步数</small><strong id="{r["key"]}-step" style="font-size:25px">{r["step"]} / {d["total_steps"]}</strong>'
+            f'<article><small>训练步数</small><strong id="{r["key"]}-step" style="font-size:25px">{r["step"]} / {r["total_steps"]}</strong>'
             f'<small>进程状态：<span id="{r["key"]}-state">{r["state"]}</span></small></article>'
-            f'<article><small>最新 loss</small><strong id="{r["key"]}-loss" style="font-size:25px">{r["latest_loss"]:.4f}</strong><small>单步 loss 会随样本波动</small></article>'
-            f'<article><small>最近 10 步平均 loss</small><strong id="{r["key"]}-mean" style="font-size:25px">{r["mean_last10"]:.4f}</strong>'
-            f'<small>前 10 步平均 {r["mean_first10"]:.4f}</small></article>'
-            f'<article><small>速度</small><strong id="{r["key"]}-speed" style="font-size:25px">{r["seconds_per_step"]:.2f}</strong><small>秒 / 步</small></article>'
+            f'<article><small>最新 loss</small><strong id="{r["key"]}-loss" style="font-size:25px">{format(r["latest_loss"], ".4f") if r["step"] else "待首步"}</strong><small>单步 loss 会随样本波动</small></article>'
+            f'<article><small>最近 10 步平均 loss</small><strong id="{r["key"]}-mean" style="font-size:25px">{format(r["mean_last10"], ".4f") if r["step"] else "待首步"}</strong>'
+            f'<small>前 10 步平均 {format(r["mean_first10"], ".4f") if r["step"] else "待首步"}</small></article>'
+            f'<article><small>最近 100 步平均 loss</small><strong id="{r["key"]}-smooth" style="font-size:25px">{format(r["mean_last100"], ".4f") if r["mean_last100"] is not None else "待积累"}</strong>'
+            f'<small>较前 100 步变化 <span id="{r["key"]}-trend">{format(r["last100_delta"], "+.4f") if r["last100_delta"] is not None else "待积累"}</span></small></article>'
+            f'<article><small>速度</small><strong id="{r["key"]}-speed" style="font-size:25px">{format(r["seconds_per_step"], ".2f") if r["step"] else "待首步"}</strong><small>秒 / 步</small></article>'
             f'<article><small>预计剩余</small><strong id="{r["key"]}-eta" style="font-size:19px">{r["remaining"]}</strong><small>按当前速度估算</small></article>'
-            f'<article><small>已保存 checkpoint</small><strong id="{r["key"]}-ckpt" style="font-size:19px">{ckpt}</strong><small>每 250 步保存一次</small></article>'
+            f'<article><small>已保存 checkpoint</small><strong id="{r["key"]}-ckpt" style="font-size:19px">{ckpt}</strong><small>{"每 500 步及 epoch 末保存" if r["key"] == "lora_r128_e2" else "历史对照 checkpoint 保留"}</small></article>'
             '</div>')
     return (
         '<section id="sft-training" style="border:1px solid var(--line);border-radius:14px;background:var(--card);padding:20px;margin:24px 0">'
-        '<h2 style="margin:0 0 6px">Qwen4 训练进度 · LoRA 秩 16 与秩 64 对比（ms-swift / FSDP2）</h2>'
-        '<p style="margin:0 0 12px">两组使用同一份 20,120 行冻结训练集、相同训练设置，各训练 1 轮；秩 16 约 6,300 万可训练参数，秩 64 约为其四倍。'
+        '<h2 style="margin:0 0 6px">Qwen4 SFT 训练与对照（ms-swift / FSDP2）</h2>'
+        '<p style="margin:0 0 12px">秩 16、64 的一轮对照保留；下一轮主实验为秩 128、两轮，使用同一份 20,120 行冻结训练集。'
         f'数据快照：<span id="sft-updated">{d["updated_cst"]}</span> <button id="sft-refresh" type="button">刷新训练数据</button></p>'
         '<svg id="sft-loss-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 300" width="100%" '
         'style="max-width:760px;display:block;margin:6px auto 0" role="img" aria-label="两组 LoRA 训练 loss 曲线"></svg>'
-        '<p style="margin:6px 0 0"><small>横轴为训练步数；粗线为 20 步滑动平均，细线为每步 loss。</small></p>'
+        '<p style="margin:6px 0 0"><small>横轴为训练步数；粗线为 100 步滑动平均，淡色细线为原始 loss；每组分母按实际计划步数显示。</small></p>'
         + cards +
-        '<p style="margin:14px 0 0"><small>全参数 Megatron 的小规模实测在分配梯度缓冲区时显存不足（N-gram 大表的冻结设置未生效），尚未跑通。'
-        'A800 上的基线全参数训练已于 12-07 16:26 停止在 163 步，没有保存 checkpoint。</small></p>'
         f'<script type="application/json" id="sft-training-data">{data}</script>{TRAINING_JS}</section>'
     )
 
@@ -219,9 +232,13 @@ def main():
             start = html.index('<section id="data-production-v6"')
             end = html.index('</section>', start)
             html = html[:end] + block + html[end:]
-    training = {'total_steps': TOTAL_STEPS,
+    specs = list(RUN_SPECS)
+    if (SFT / 'main_experiment_plan.json').exists():
+        specs.append(('lora_r128_e2', '主实验 · LoRA 秩 128 · H20×8', '#78d4a8'))
+    training = {'total_steps': 5030 if len(specs) > 2 else TOTAL_STEPS,
+                'smoothing_window': SMOOTH_WINDOW,
                 'updated_cst': datetime.datetime.fromtimestamp(time.time(), cst).strftime('%Y-%m-%d %H:%M:%S'),
-                'runs': [run_state(*spec) for spec in RUN_SPECS]}
+                'runs': [run_state(*spec, total_steps=5030 if spec[0] == 'lora_r128_e2' else 2515) for spec in specs]}
     section = training_section(training)
     # The rank-64 run used to have its own panel; it now lives in the combined chart.
     html = re.sub(r'<section id="sft-training-r64".*?</section>', '', html, count=1, flags=re.S)

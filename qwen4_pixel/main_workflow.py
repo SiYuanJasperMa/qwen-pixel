@@ -1,0 +1,201 @@
+"""Start the r128 two-epoch recipe only after the existing evaluation completes."""
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+CODE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CODE))
+from qwen4_pixel.eval_pipeline import launch, read, remote
+from qwen4_pixel.io import sha, write
+
+RUNS = Path('/mnt/bn/embodied-lf3/masiyuan/qwen_pixel/benchmarks/five_suite_20261128/runs')
+SFT = RUNS / 'qwen4_standard_sft_20261207'
+RADAR = RUNS / 'radar_bench500_v1'
+
+
+def baseline_ready(plan):
+    tasks = [json.loads(line) for line in (RADAR / 'inputs/tasks.jsonl').read_text().splitlines() if line.strip()]
+    if len(tasks) != 500 or sha(RADAR / 'inputs/tasks.jsonl') != plan['benchmark_tasks_sha256']:
+        raise ValueError('Baseline cohort changed')
+    progress = {}
+    for name in plan['baseline_models']:
+        root = RADAR / 'generation' / name
+        exit_info = read(root / 'generation_exit.json')
+        resolved = 0
+        for task in tasks:
+            record = read(RADAR / 'scores' / name / (task['id'] + '.json'))
+            if record:
+                if (record['source_sha256'] != task['source_sha256'] or record['instruction'] != task['instruction']
+                        or record.get('model') != name or record.get('id') != task['id']):
+                    raise ValueError('Baseline score identity mismatch')
+                resolved += record.get('status') in {'judged', 'method_failure'}
+        done = bool(exit_info and exit_info.get('exit_code') == 0 and
+                    exit_info.get('scheduled') == 500 and resolved == 500)
+        progress[name] = {'resolved': resolved, 'expected': 500, 'generation_exited': bool(exit_info),
+                          'ready': done}
+    return all(r['ready'] for r in progress.values()), progress
+
+
+def life(stage):
+    paths = sorted(SFT.glob('lifecycle_eval_primary_r128_' + stage + '*.json'),
+                   key=lambda p: p.stat().st_mtime)
+    return (read(paths[-1]), paths[-1]) if paths else (None, None)
+
+
+def native_receipt(plan, phase, last_step, first_step=1):
+    roots = sorted((SFT / 'runs' / phase).glob('v*'))
+    if not roots:
+        raise ValueError('Native probe output directory is missing')
+    run = roots[-1]
+    scope = read(run / 'trainability_receipt.json')
+    rows = [json.loads(line) for line in (run / 'logging.jsonl').read_text().splitlines() if line.strip()]
+    losses = [r for r in rows if 'loss' in r]
+    if not scope or scope.get('lora_rank') != 128 or scope.get('lora_alpha') != 256:
+        raise ValueError('Native probe did not verify the requested adapter scope')
+    if not losses or not all(math.isfinite(float(r['loss'])) for r in losses):
+        raise ValueError('Native probe loss is missing or non-finite')
+    observed = [int(r['global_step/max_steps'].split('/')[0]) for r in losses]
+    if max(observed) != last_step or min(observed) < first_step:
+        raise ValueError('Native probe did not advance from the expected step')
+    checkpoint = run / ('checkpoint-' + str(last_step))
+    marker = read(checkpoint / 'qwen_pixel_ready.json')
+    if not marker or marker.get('step') != last_step:
+        raise ValueError('Native probe checkpoint readback is unverified')
+    return {'run': str(run), 'checkpoint': str(checkpoint), 'last_step': last_step,
+            'first_logged_step': min(observed), 'loss': float(losses[-1]['loss']), 'scope': scope}
+
+
+def gpu_ready(plan):
+    result = remote('nvidia-smi --query-gpu=index,name,memory.free --format=csv,noheader,nounits',
+                    timeout=30, job=tuple(plan['training_job']))
+    if result.returncode:
+        return False, {'error': result.stderr[-500:]}
+    rows = []
+    for line in result.stdout.splitlines():
+        fields = line.split(',')
+        if len(fields) == 3 and fields[0].strip().isdigit():
+            rows.append({'index': int(fields[0]), 'model': fields[1].strip(), 'free_mib': int(fields[2])})
+    okay = (len(rows) == 8 and {r['index'] for r in rows} == set(range(8))
+            and all('H20' in r['model'] and r['free_mib'] >= 80 * 1024 for r in rows))
+    return okay, {'gpus': rows, 'minimum_free_mib': 80 * 1024}
+
+
+def launch_training(plan, plan_path, stage, run, extra):
+    runtime = SFT / 'runtime' / ('primary_' + stage)
+    runtime.mkdir(parents=True, exist_ok=True)
+    env = {'SFT_PYTHON': str(SFT / 'env/bin/python'), 'MODEL_DIR': plan['model_directory'],
+           'DATA_FILE': plan['training_file'] if stage == 'main' else plan['probe_file'],
+           'OUTPUT_DIR': str(SFT / 'runs' / run), 'SFT_RUNTIME': str(runtime),
+           'SFT_CUDA_COMPAT': str(SFT / 'cuda_compat13'),
+           'SFT_PORT': str(29643), 'SFT_GPUS': '0,1,2,3,4,5,6,7',
+           'QWEN_PIXEL_CODE_RELEASE': str(CODE), 'QWEN_PIXEL_MAIN_PLAN': str(plan_path),
+           'QWEN_PIXEL_MAIN_PHASE': stage, 'HF_HUB_DISABLE_XET': '1'}
+    return launch('primary_r128', stage,
+                  ['bash', str(CODE / 'configs/qwen4_standard/lora_fsdp2_r128_e2.sh'), *extra],
+                  env, job=tuple(plan['training_job']))
+
+
+def register_checkpoints(plan):
+    """Keep every main checkpoint as a separately identified benchmark actor."""
+    specs_file = SFT / 'eval/specs.json'
+    specs = read(specs_file)
+    names = {s['name'] for s in specs}
+    added = []
+    markers = sorted(Path(plan['marker_directory']).glob('step-*.json'))
+    for marker_file in markers:
+        marker = read(marker_file)
+        if marker.get('phase') != 'main' or not marker.get('ready'):
+            continue
+        if marker['data_sha256'] != plan['training_data_sha256'] or marker['rank'] != 128:
+            raise ValueError('Main checkpoint belongs to another experiment')
+        checkpoint = Path(marker['checkpoint'])
+        if sha(checkpoint / 'trainer_state.json') != marker['trainer_state_sha256']:
+            raise ValueError('Main checkpoint state changed')
+        step = marker['step']
+        name = f'Qwen4-LoRA-r128-step{step}'
+        if name in names:
+            continue
+        node = plan['evaluation_jobs'][len([s for s in specs if s.get('run') == plan['run']]) % len(plan['evaluation_jobs'])]
+        suffix = '_a800' if node == plan['evaluation_jobs'][1] else ''
+        performance = read(SFT / ('performance_workflow_status' + suffix + '.json')) or {}
+        graphs_verified = (performance.get('state') == 'complete'
+                           and (performance.get('model_ready') or {}).get('effective_breakable_cudagraph') is True)
+        spec = {'name': name, 'label': f'Qwen4 + LoRA r128 (step {step})', 'run': plan['run'],
+                'step': step, 'alpha': 256, 'checkpoint': str(checkpoint / 'pytorch_model_fsdp_0'),
+                'source_marker': str(marker_file), 'source_marker_sha256': sha(marker_file),
+                'adapter': f'main_eval/adapters/r128_step{step}', 'merged': f'main_eval/merged/r128_step{step}',
+                'tag': f'r128_{step}', 'job': node, 'gpu_memory_utilization': .75,
+                'kv_cache_memory_bytes': 8 * 1024 ** 3, 'primary_experiment': True}
+        spec.update(enforce_eager=not graphs_verified, batch_size=32 if graphs_verified else 16)
+        specs.append(spec)
+        names.add(name)
+        added.append(name)
+    if added:
+        write(specs_file, specs)
+    return added
+
+
+def advance(plan, plan_path, do_launch):
+    status = {'at': time.time(), 'run': plan['run'], 'rank': 128, 'alpha': 256,
+              'epochs': 2, 'steps': 5030, 'training_job': plan['training_job'], 'code_commit': CODE.name}
+    ready, progress = baseline_ready(plan)
+    status['baseline_evaluation'] = progress
+    if not ready:
+        return status | {'state': 'waiting_for_baseline_evaluation'}
+    if sha(plan['training_file']) != plan['training_data_sha256'] or sha(plan['probe_file']) != plan['probe_sha256']:
+        raise ValueError('Frozen training or probe data changed')
+    current, path = life('main')
+    if current:
+        added = register_checkpoints(plan)
+        return status | {'state': 'main_' + current['status'], 'main_lifecycle': str(path),
+                         'registered_checkpoints': added, 'exit_code': current.get('exit_code')}
+    for stage, run, steps, first in [('probe', 'primary_r128_probe_v1', 8, 1),
+                                     ('resume', 'primary_r128_resume_v1', 8, 5)]:
+        current, path = life(stage)
+        if current:
+            if current['status'] in {'running', 'starting'}:
+                return status | {'state': stage + '_running', 'lifecycle': str(path)}
+            if current['status'] != 'complete' or current.get('exit_code') != 0:
+                return status | {'state': stage + '_failed', 'lifecycle': str(path)}
+            receipt = native_receipt(plan, run, steps, first)
+            status[stage + '_receipt'] = receipt
+            continue
+        available, usage = gpu_ready(plan)
+        status['gpu_check'] = usage
+        if not available or not do_launch:
+            return status | {'state': 'waiting_for_free_training_gpus' if not available else stage + '_ready'}
+        extra = ['--max_steps', '8', '--save_steps', '4', '--warmup_ratio', '0']
+        if stage == 'resume':
+            extra += ['--resume_from_checkpoint', str(Path(status['probe_receipt']['run']) / 'checkpoint-4')]
+        status['launch'] = launch_training(plan, plan_path, stage, run, extra)
+        return status | {'state': stage + '_launch_requested'}
+    available, usage = gpu_ready(plan)
+    status['gpu_check'] = usage
+    if not available or not do_launch:
+        return status | {'state': 'waiting_for_free_training_gpus' if not available else 'main_ready'}
+    status['launch'] = launch_training(plan, plan_path, 'main', plan['run'], [])
+    return status | {'state': 'main_launch_requested'}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--plan', type=Path, required=True)
+    parser.add_argument('--no-launch', action='store_true')
+    args = parser.parse_args()
+    plan = read(args.plan)
+    if plan['rank'] != 128 or plan['epochs'] != 2 or plan['expected_steps'] != 5030:
+        raise ValueError('Primary experiment differs from the authorized recipe')
+    if not args.no_launch and CODE.name != plan['code_commit']:
+        raise ValueError('Launch must use the exact committed main experiment release')
+    status = advance(plan, args.plan, not args.no_launch)
+    write(SFT / 'main_workflow_status.json', status)
+    print(json.dumps(status, ensure_ascii=False))
+
+
+if __name__ == '__main__':
+    main()

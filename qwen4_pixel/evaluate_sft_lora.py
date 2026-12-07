@@ -88,6 +88,8 @@ def merge(args):
 
 def generate(args):
     """Greedy single completion per frozen task with the pinned vLLM configuration."""
+    if args.max_new_tokens != 8192:
+        raise ValueError('The frozen single-call output budget must remain 8192 tokens')
     configure(args.runtime)
     tasks = [json.loads(l) for l in args.tasks.read_text().splitlines() if l.strip()]
     if len(tasks) != args.expected_count or len({t['id'] for t in tasks}) != args.expected_count:
@@ -110,6 +112,7 @@ def generate(args):
                 'placement_strategy': 'tensor_parallel', 'visible_gpu_count': args.tensor_parallel,
                 'gpu_memory_utilization': args.gpu_memory_utilization,
                 'kv_cache_memory_bytes': args.kv_cache_memory_bytes,
+                'enforce_eager': args.enforce_eager, 'batch_size': args.batch_size,
                 'script_sha256': sha(__file__), 'stage': 'generate', 'python': sys.version.split()[0],
                 'merge_receipt': json.loads((args.model / 'merge_receipt.json').read_text())}
     write(args.output / 'eval_run.json', identity)
@@ -118,7 +121,8 @@ def generate(args):
                  tensor_parallel_size=args.tensor_parallel, max_model_len=16384,
                  gpu_memory_utilization=args.gpu_memory_utilization, max_num_seqs=args.batch_size,
                  kv_cache_memory_bytes=args.kv_cache_memory_bytes,
-                 max_num_batched_tokens=4096, enforce_eager=True,
+                 max_num_batched_tokens=4096, enforce_eager=args.enforce_eager,
+                 compilation_config={'use_breakable_cudagraph': True} if not args.enforce_eager else None,
                  kv_cache_dtype='auto', attention_config={'indexer_kv_dtype': 'bf16'},
                  enable_prefix_caching=True,
                  limit_mm_per_prompt={'image': 1, 'video': 0},
@@ -127,7 +131,11 @@ def generate(args):
     sampling = SamplingParams(temperature=0, top_p=1, max_tokens=args.max_new_tokens, n=1,
                               seed=42, stop_token_ids=[processor.tokenizer.convert_tokens_to_ids('<|im_end|>')],
                               skip_special_tokens=False)
-    write(args.output / 'model_ready.json', {**identity, 'ready_at': time.time()})
+    config = getattr(engine.llm_engine, 'vllm_config', None)
+    compilation = getattr(config, 'compilation_config', None)
+    write(args.output / 'model_ready.json', {**identity, 'ready_at': time.time(),
+          'effective_cudagraph_mode': str(getattr(compilation, 'cudagraph_mode', 'unknown')),
+          'effective_breakable_cudagraph': getattr(compilation, 'use_breakable_cudagraph', None)})
     SYSTEM, PROMPT = frozen_prompts()
     completed, started = 0, time.time()
     for start in range(0, len(tasks), args.batch_size):
@@ -224,6 +232,7 @@ def main():
     p.add_argument('--runtime', type=Path)
     p.add_argument('--tensor-parallel', type=int, default=8)
     p.add_argument('--batch-size', type=int, default=16)
+    p.add_argument('--enforce-eager', action=argparse.BooleanOptionalAction, default=True)
     p.add_argument('--max-new-tokens', type=int, default=8192)
     p.add_argument('--expected-count', type=int, default=500)
     p.add_argument('--gpu-memory-utilization', type=float, default=.90)

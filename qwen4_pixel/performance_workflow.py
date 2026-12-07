@@ -1,0 +1,114 @@
+"""Check the Qwen4 graph configuration on training-only inputs after the baseline ends."""
+import argparse
+import json
+from pathlib import Path
+import sys
+import time
+
+CODE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CODE))
+from qwen4_pixel.io import sha, write
+from qwen4_pixel.eval_pipeline import launch, read, remote
+from qwen4_pixel.main_workflow import baseline_ready
+
+RUNS = Path('/mnt/bn/embodied-lf3/masiyuan/qwen_pixel/benchmarks/five_suite_20261128/runs')
+SFT = RUNS / 'qwen4_standard_sft_20261207'
+ROOT = SFT / 'eval/performance_graph_r64'
+
+
+def prepare_inputs(plan):
+    tasks_file = ROOT / 'tasks.jsonl'
+    if tasks_file.exists():
+        return tasks_file
+    data = read(SFT / 'data/manifest.json')
+    source = Path(data['source'])
+    if sha(source) != data['source_sha256']:
+        raise ValueError('Frozen performance training source changed')
+    rows, seen = [], set()
+    with source.open() as stream:
+        for line in stream:
+            row = json.loads(line)
+            source_sha = sha(row['image'])
+            identity = (source_sha, row['instruction'])
+            if identity in seen:
+                continue
+            seen.add(identity)
+            rows.append({'id': 'perf_train_' + str(row['id']), 'benchmark': 'Training-only performance',
+                         'edit_type': 'performance', 'instruction': row['instruction'],
+                         'image': row['image'], 'source_sha256': source_sha,
+                         'source_group': row['id']})
+            if len(rows) == 64:
+                break
+    if len(rows) != 64 or len({r['id'] for r in rows}) != 64:
+        raise ValueError('A complete unique training-only performance cohort is required')
+    ROOT.mkdir(parents=True, exist_ok=True)
+    tasks_file.write_text(''.join(json.dumps(row, ensure_ascii=False)+'\n' for row in rows))
+    write(ROOT / 'input_manifest.json', {'cases': 64, 'tasks_sha256': sha(tasks_file),
+          'source_training_sha256': data['source_sha256'], 'no_benchmark_cases': True,
+          'no_target_or_answer_in_inputs': True})
+    return tasks_file
+
+
+def main():
+    global ROOT
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--plan', type=Path, required=True)
+    parser.add_argument('--no-launch', action='store_true')
+    parser.add_argument('--hardware', choices=['h20', 'a800'], default='h20')
+    args = parser.parse_args()
+    suffix = '' if args.hardware == 'h20' else '_a800'
+    ROOT = SFT / ('eval/performance_graph_r64' + suffix)
+    tag = 'performance_r64_graph' + suffix
+    plan = read(args.plan)
+    ready, progress = baseline_ready(plan)
+    status = {'at': time.time(), 'hardware': args.hardware, 'baseline_evaluation': progress}
+    if not ready:
+        status['state'] = 'waiting_for_baseline_evaluation'
+    else:
+        states = sorted(SFT.glob('lifecycle_eval_' + tag + '_generate*.json'),
+                        key=lambda p: p.stat().st_mtime)
+        life = read(states[-1]) if states else None
+        output = ROOT / 'generation'
+        if life:
+            status['state'] = life['status']
+            if life['status'] == 'complete' and life.get('exit_code') == 0:
+                summary = read(output / 'generation_summary.json')
+                metadata = [read(f) for f in output.glob('cases/*/call_metadata.json')]
+                if len(metadata) != 64 or not summary['complete']:
+                    raise ValueError('Incomplete performance outputs')
+                tokens = sum(r['output_tokens'] for r in metadata)
+                status.update(output_tokens=tokens, elapsed_seconds=summary['elapsed_seconds'],
+                              output_tokens_per_second=tokens/summary['elapsed_seconds'],
+                              model_ready=read(output / 'model_ready.json'))
+        elif not args.no_launch:
+            job = tuple(plan['evaluation_jobs'][0 if args.hardware == 'h20' else 1])
+            memory = remote('nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits',
+                            timeout=30, job=job)
+            values = [int(line.split(',')[1]) for line in memory.stdout.splitlines()
+                      if len(line.split(',')) == 2 and line.split(',')[0].strip().isdigit()]
+            if memory.returncode or len(values) != 8 or min(values) < 32*1024:
+                status['state'] = 'waiting_for_free_evaluation_gpus'
+            else:
+                tasks = prepare_inputs(plan)
+                runtime = SFT / ('runtime/' + tag)
+                rootfs = RUNS / 'qwen4_runtime/vllm_qwen4_image/rootfs'
+                python = RUNS / 'qwen4_runtime/vllm_image_runner_v2/python3.14'
+                argv = ['bash', str(CODE / 'configs/qwen4_standard/run_vllm_runtime.sh'), str(python), '-u',
+                        str(CODE / 'qwen4_pixel/evaluate_sft_lora.py'), '--stage', 'generate',
+                        '--model', str(SFT / 'eval/merged/lora_r64_step500'),
+                        '--name', 'Qwen4-r64-step500-performance-graph-' + args.hardware, '--tasks', str(tasks),
+                        '--output', str(output), '--runtime', str(runtime), '--expected-count', '64',
+                        '--batch-size', '32', '--tensor-parallel', '8', '--no-enforce-eager',
+                        '--kv-cache-memory-bytes', str(8*1024**3), '--gpu-memory-utilization', '.75']
+                status['launch'] = launch(tag, 'generate', argv,
+                                         {'QWEN_VLLM_ROOTFS': str(rootfs), 'QWEN_VLLM_RUNTIME': str(runtime),
+                                          'QWEN_VLLM_COMPAT': str(SFT / 'cuda_compat13')}, job=job)
+                status['state'] = 'launch_requested'
+        else:
+            status['state'] = 'ready'
+    write(SFT / ('performance_workflow_status' + suffix + '.json'), status)
+    print(json.dumps(status, ensure_ascii=False))
+
+
+if __name__ == '__main__':
+    main()

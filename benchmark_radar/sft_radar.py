@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import time
+import re
 from pathlib import Path
 
 BASE_COLORS = {'GPT-6.1-Sol': '#d67827', 'Qwen4-35B-A3B': '#2b7a78', 'Qwen-Image-2.1': '#5f50a3'}
@@ -48,6 +49,11 @@ def draw(summary, plan, out):
     import numpy as np
     benchmarks = summary['benchmarks']
     plot = [m for m in summary['models'] if any(summary['cells'][s][m]['complete'] for s in benchmarks)]
+    primary = [(int(match.group(1)), m) for m in plot
+               if (match := re.fullmatch(r'Qwen4-LoRA-r128-step(\d+)', m))]
+    if primary:
+        focus = {max(primary)[1]} | {m for step, m in primary if step in {2515, 5030}}
+        plot = [m for m in plot if not m.startswith('Qwen4-LoRA-r128-') or m in focus]
     if not plot:
         return []
     angles = np.linspace(0, 2 * np.pi, len(benchmarks), endpoint=False)
@@ -61,6 +67,8 @@ def draw(summary, plan, out):
     colors = dict(BASE_COLORS)
     for i, extra in enumerate(summary['extra_models']):
         colors[extra['name']] = EXTRA_COLORS[i % len(EXTRA_COLORS)]
+        if extra['name'].startswith('Qwen4-LoRA-r128-'):
+            colors[extra['name']] = '#52a56e' if extra['name'].endswith('step2515') else '#087b36'
     labels = {m['name']: m['label'] for m in summary['extra_models']}
     for model in plot:
         complete_axes = sum(summary['cells'][suite][model]['complete'] for suite in benchmarks)
