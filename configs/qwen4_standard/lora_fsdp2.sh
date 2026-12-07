@@ -23,7 +23,8 @@ export CUDA_VISIBLE_DEVICES="${SFT_GPUS:-0,1,2,3,4,5,6,7}"
 # The node image ships an older CUDA 12.9 compat libcuda in the loader cache. Keep our
 # CUDA 13 compat libraries on local disk (dereferenced) so the loader never falls back.
 if [ -n "${SFT_CUDA_COMPAT:-}" ]; then
-    LOCAL_COMPAT="${SFT_LOCAL_COMPAT:-/tmp/qwen4_cuda_compat_$(id -u)}"
+    LOCAL_COMPAT="${SFT_LOCAL_COMPAT:-/tmp/qwen4_cuda_compat_$(id -u)_$$}"
+    trap 'rm -rf "$LOCAL_COMPAT"' EXIT
     mkdir -p "$LOCAL_COMPAT"
     for attempt in 1 2 3 4 5; do cp -fL "${SFT_CUDA_COMPAT}"/*.so* "$LOCAL_COMPAT"/ 2>/dev/null && break; sleep 2; done
     [ "$(ls "$LOCAL_COMPAT"/libcuda.so.1 "$LOCAL_COMPAT"/libnvidia-ptxjitcompiler.so.1 2>/dev/null | wc -l)" = 2 ] || { echo "CUDA compat staging failed" >&2; exit 1; }
