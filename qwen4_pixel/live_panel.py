@@ -334,7 +334,8 @@ def main():
             html = html.replace('<section id="radar">', section + '<section id="radar">', 1)
     if 'href="#sft-training"' not in html:
         html = html.replace('<a href="#data-production-v6">', '<a href="#sft-training">训练进度</a><a href="#data-production-v6">', 1)
-    public = {'observed_at': snap['observed_at'], 'updated_cst': date, 'input_tasks': 3852,
+    public = {'observed_at': snap['observed_at'], 'updated_cst': date,
+              'input_tasks': snap.get('current_input_tasks', 3852),
               'configured_workers': workers, 'producer_processes': producers,
               'completed_teacher_replies': snap['completed_teacher_replies'],
               'unique_image_verified_candidates': snap['unique_image_verified_candidates'],
