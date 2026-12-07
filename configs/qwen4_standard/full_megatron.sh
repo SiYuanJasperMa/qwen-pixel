@@ -25,7 +25,8 @@ export CUDA_VISIBLE_DEVICES="${SFT_GPUS:-0,1,2,3,4,5,6,7}"
 if [ -n "${SFT_CUDA_COMPAT:-}" ]; then
     LOCAL_COMPAT="${SFT_LOCAL_COMPAT:-/tmp/qwen4_cuda_compat_$(id -u)}"
     mkdir -p "$LOCAL_COMPAT"
-    cp -fL "${SFT_CUDA_COMPAT}"/*.so* "$LOCAL_COMPAT"/
+    for attempt in 1 2 3 4 5; do cp -fL "${SFT_CUDA_COMPAT}"/*.so* "$LOCAL_COMPAT"/ 2>/dev/null && break; sleep 2; done
+    [ "$(ls "$LOCAL_COMPAT"/libcuda.so.1 "$LOCAL_COMPAT"/libnvidia-ptxjitcompiler.so.1 2>/dev/null | wc -l)" = 2 ] || { echo "CUDA compat staging failed" >&2; exit 1; }
     export LD_LIBRARY_PATH="${LOCAL_COMPAT}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 "${SFT_PYTHON}" -c 'import os, torch; assert torch.cuda.is_available() and torch.cuda.device_count() == 8, "eight CUDA GPUs must be visible before launch"; print("preflight", torch.cuda.get_device_name(0), torch.cuda.device_count(), flush=True)'
