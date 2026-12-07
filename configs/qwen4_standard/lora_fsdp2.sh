@@ -31,6 +31,8 @@ if [ -n "${SFT_CUDA_COMPAT:-}" ]; then
     export LD_LIBRARY_PATH="${LOCAL_COMPAT}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 "${SFT_PYTHON}" -c 'import os, torch; assert torch.cuda.is_available() and torch.cuda.device_count() == 8, "eight CUDA GPUs must be visible before launch"; print("preflight", torch.cuda.get_device_name(0), torch.cuda.device_count(), flush=True)'
+# Hub-kernel kernelization rejects the meta-device weights used by FSDP2 on non-main ranks.
+export USE_HUB_KERNELS=0
 export NGRAM_EMBEDDING_CPU_OFFLOAD=1
 mkdir -p "$MODELSCOPE_CACHE" "$HF_HOME" "$XDG_CACHE_HOME" "$TRITON_CACHE_DIR" "$TORCH_EXTENSIONS_DIR" "$TMPDIR"
 "${SFT_PYTHON}" -m torch.distributed.run --nproc_per_node=8 --master_port="${SFT_PORT:-29621}" --module swift.cli.sft \
