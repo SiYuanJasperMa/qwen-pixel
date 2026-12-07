@@ -6,6 +6,7 @@ presence and CPU checks do not certify GPU execution or a complete checkpoint.
 import argparse
 from datetime import timedelta
 import functools
+import hashlib
 import json
 import math
 import os
@@ -334,13 +335,27 @@ def main():
     low, high = row_range(ngram_shape[0], world, rank)
     owner = attach_row_shard(native, ngram_name, load_rows(layout, low, high), group=row_group)
     error = None
-    if rank == 0:
-        try:
-            load_native_core(native, args.model, spec, ngram_name, plan['model_id'], plan['model_revision'])
-            native.tie_weights()
-        except Exception as exc:
-            error = exc
+    stage('native_core_loading_cpu', rank)
+    try:
+        load_native_core(native, args.model, spec, ngram_name, plan['model_id'], plan['model_revision'])
+        native.tie_weights()
+    except Exception as exc:
+        error = exc
     collective_check(control, error, 'Native core weight loading failed')
+    digest = hashlib.sha256()
+    for scope in ('vision', 'language'):
+        chosen = [(name, p) for name, p in native.named_parameters()
+                  if name != ngram_name
+                  and (('visual' in name or 'vision' in name) == (scope == 'vision'))][:2]
+        if not chosen:
+            raise ValueError('Missing CPU initialization probe: ' + scope)
+        for name, parameter in chosen:
+            digest.update(name.encode())
+            digest.update(parameter.detach().reshape(-1)[:128].cpu().numpy().tobytes())
+    fingerprints = [None] * world
+    dist.all_gather_object(fingerprints, digest.hexdigest(), group=control)
+    if len(set(fingerprints)) != 1:
+        raise ValueError('Ranks loaded different native CPU core initialization')
     dist.barrier(group=control)
     stage('native_core_loaded', rank)
     owner.weight.data = owner.weight.data.to(device)
@@ -359,14 +374,12 @@ def main():
                    if type(m).__name__.endswith(('DecoderLayer', 'VisionBlock'))}
     wrap_types = layer_types | {type(model.lm_head)} | {
         type(m) for m in model.modules() if type(m).__name__ == 'Qwen4MoeVisionModel'}
-    def initialize_empty(module):
-        if (any(p.is_meta for p in module.parameters(recurse=False))
-                or any(b.is_meta for b in module.buffers(recurse=False))):
-            module.to_empty(device=device, recurse=False)
+    if any(p.is_meta for p in model.parameters()) or any(b.is_meta for b in model.buffers()):
+        raise ValueError('Every rank must preload all native state before FSDP')
     stage('fsdp_constructing', rank)
     model = FSDP(model, ignored_modules=[owner], device_id=device,
         auto_wrap_policy=functools.partial(transformer_auto_wrap_policy, transformer_layer_cls=wrap_types),
-        param_init_fn=initialize_empty, sync_module_states=True, use_orig_params=False,
+        sync_module_states=False, use_orig_params=False,
         cpu_offload=CPUOffload(offload_params=True), sharding_strategy=ShardingStrategy.FULL_SHARD,
         mixed_precision=MixedPrecision(param_dtype=torch.bfloat16, reduce_dtype=torch.float32,
                                        buffer_dtype=torch.float32), limit_all_gathers=True,
@@ -397,7 +410,8 @@ def main():
         'optimizer': 'FSDP CPU FP32 core AdamW and owned-row CPU FP32 AdamW',
         'lr': args.lr, 'warmup_steps': args.warmup_steps, 'max_seq_len': args.max_seq_len,
         'assistant_only_loss': True, 'checkpoint_optimizer_state': False, 'ready_at': time.time(),
-        'gpu_first_forward_verified': None}
+        'gpu_first_forward_verified': None,
+        'initialization': 'all_ranks_native_cpu_preload_no_gpu_broadcast'}
     write(args.output / f'model_ready_rank{rank}.json', identity)
     processor = AutoProcessor.from_pretrained(args.model, local_files_only=True, trust_remote_code=True)
     processor.image_processor.size = {'shortest_edge': args.image_max_pixels,

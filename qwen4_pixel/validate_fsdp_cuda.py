@@ -15,6 +15,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--width', type=int, default=4096)
+    parser.add_argument('--cpu-preload-all-ranks', action='store_true')
     args = parser.parse_args()
     if not str(args.output.resolve()).startswith('/mnt/bn/'):
         raise ValueError('Use cloud output')
@@ -31,6 +32,7 @@ def main():
              'native_qwen4_weights_loaded': False, 'full_sft_update_verified': False,
              'rank': rank, 'world_size': world, 'torch': torch.__version__,
              'NCCL_CUMEM_ENABLE': os.environ.get('NCCL_CUMEM_ENABLE'),
+             'cpu_preload_all_ranks': args.cpu_preload_all_ranks,
              'job_run_id': os.environ.get('MERLIN_JOB_ID'),
              'trial_id': os.environ.get('ARNOLD_TRIAL_ID')}
     def mark(stage, **values):
@@ -43,10 +45,10 @@ def main():
     control = dist.new_group(backend='gloo', timeout=timedelta(seconds=90))
     mark('distributed_initialized')
     torch.manual_seed(42)
-    with torch.device('cpu' if rank == 0 else 'meta'):
+    with torch.device('cpu' if args.cpu_preload_all_ranks or rank == 0 else 'meta'):
         model = torch.nn.Linear(args.width, args.width, bias=False)
     mark('fsdp_constructing')
-    wrapped = FSDP(model, device_id=device, sync_module_states=True,
+    wrapped = FSDP(model, device_id=device, sync_module_states=not args.cpu_preload_all_ranks,
         param_init_fn=lambda module: module.to_empty(device=device, recurse=False),
         cpu_offload=CPUOffload(offload_params=True),
         sharding_strategy=ShardingStrategy.FULL_SHARD,
