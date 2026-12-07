@@ -46,6 +46,8 @@ def paired(records, first, second):
 
 def build(plan):
     root = Path(plan['root'])
+    # A plan may add fine-tuned checkpoints to the pinned comparison models.
+    MODELS = list(plan.get('models', globals()['MODELS']))
     benchmarks = plan['benchmarks']
     tasks = [json.loads(line) for line in (root / 'inputs/tasks.jsonl').read_text().splitlines() if line.strip()]
     grouped = {suite: [t for t in tasks if t['benchmark'] == suite] for suite in benchmarks}
@@ -118,8 +120,8 @@ def build(plan):
         for model in plot_models:
             values = [100 * cells[suite][model]['strict_success_rate'] for suite in benchmarks]
             values.append(values[0])
-            axis.plot(angles, values, marker='o', linewidth=2, label=model, color=colors[model])
-            axis.fill(angles, values, alpha=.09, color=colors[model])
+            axis.plot(angles, values, marker='o', linewidth=2, label=model, color=colors.get(model, '#c0392b'))
+            axis.fill(angles, values, alpha=.09, color=colors.get(model, '#c0392b'))
         axis.set_title('Single-call image editing: strict success\n100 fixed cases per benchmark', pad=28)
         axis.legend(loc='upper right', bbox_to_anchor=(1.30, 1.12))
         figure.tight_layout()
