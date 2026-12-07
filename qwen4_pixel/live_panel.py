@@ -178,6 +178,9 @@ def evaluation_panel():
         life = json.loads(lives[-1].read_text()) if lives else {}
         marker = output / 'generation_exit.json'
         done = json.loads(marker.read_text()) if marker.is_file() else {}
+        generation_summary_file = output / 'generation_summary.json'
+        generation_summary = json.loads(generation_summary_file.read_text()) if generation_summary_file.is_file() else {}
+        generation_seconds = generation_summary.get('elapsed_seconds') if generated == len(case_ids) else None
         if resolved == len(case_ids):
             stage = '评测完成'
         elif executed:
@@ -198,9 +201,11 @@ def evaluation_panel():
                      'judged': judged, 'method_failures': method_failures, 'resolved': resolved,
                      'score_pending': pending, 'strict_successes': success,
                      'strict_success_rate': success / len(case_ids) if resolved == len(case_ids) else None,
+                     'generation_seconds': generation_seconds,
                      'stage': stage})
     data = {'observed_at': time.time(), 'runs': rows}
     body = ''.join('<tr><td>' + escape(row['label']) + '</td><td>' + str(row['generated']) + ' / ' + str(row['scheduled'])
+                   + '</td><td>' + (f'{row["generation_seconds"] / 60:.1f} 分钟' if row['generation_seconds'] is not None else '待生成完成')
                    + '</td><td>' + str(row['executed']) + ' / ' + str(row['scheduled'])
                    + '</td><td>' + str(row['judged']) + '</td><td>' + str(row['method_failures'])
                    + '</td><td>' + str(row['score_pending']) + '</td><td>' + str(row['strict_successes'])
@@ -209,7 +214,7 @@ def evaluation_panel():
     section = ('<section id="checkpoint-evaluation" style="border:1px solid var(--line);border-radius:14px;background:var(--card);padding:20px;margin:24px 0">'
                '<h2 style="margin:0 0 8px">Qwen4 checkpoint 评测进度</h2>'
                '<p>使用已有 H20×8 和 A800×8 节点与 vLLM，测试相同的 500 个固定样本。答案落盘后立即并发执行、评分。程序失败计入已解决样本；服务错误保持待评分。每套 100 题评分完整后显示对应轴，五套全部完成后闭合多边形。</p>'
-               '<div style="overflow-x:auto"><table><thead><tr><th>模型</th><th>答案生成</th><th>程序执行</th><th>图像已评分</th><th>程序失败</th><th>评分待重试</th><th>严格成功</th><th>当前阶段</th></tr></thead><tbody>' + body + '</tbody></table></div></section>')
+               '<div style="overflow-x:auto"><table><thead><tr><th>模型</th><th>答案生成</th><th>生成耗时（不含初始化）</th><th>程序执行</th><th>图像已评分</th><th>程序失败</th><th>评分待重试</th><th>严格成功</th><th>当前阶段</th></tr></thead><tbody>' + body + '</tbody></table></div></section>')
     return section, data
 
 
