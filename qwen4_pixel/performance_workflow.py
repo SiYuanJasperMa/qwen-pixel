@@ -70,8 +70,10 @@ def main():
                         key=lambda p: p.stat().st_mtime)
         life = read(states[-1]) if states else None
         output = ROOT / 'generation'
-        if (life and life.get('status') == 'unverified_terminated' and args.retry_init
-                and len(states) < 2):
+        memory_error = (life and life.get('status') == 'failed' and states and args.hardware == 'a800'
+                        and 'less than desired GPU memory utilization' in states[-1].with_suffix('.log').read_text())
+        if (life and (life.get('status') == 'unverified_terminated' or memory_error) and args.retry_init
+                and len(states) < 3):
             if list(output.glob('cases/*/call_started.json')):
                 raise ValueError('Do not replay any already started performance call')
             if output.exists():
@@ -107,7 +109,8 @@ def main():
                         '--name', 'Qwen4-r64-step500-performance-graph-' + args.hardware, '--tasks', str(tasks),
                         '--output', str(output), '--runtime', str(runtime), '--expected-count', '64',
                         '--batch-size', '32', '--tensor-parallel', '8', '--no-enforce-eager',
-                        '--kv-cache-memory-bytes', str(8*1024**3), '--gpu-memory-utilization', '.75']
+                        '--kv-cache-memory-bytes', str(8*1024**3), '--gpu-memory-utilization',
+                        '.60' if args.hardware == 'a800' else '.75']
                 status['launch'] = launch(tag, 'generate', argv,
                                          {'QWEN_VLLM_ROOTFS': str(rootfs), 'QWEN_VLLM_RUNTIME': str(runtime),
                                           'QWEN_VLLM_COMPAT': str(SFT / 'cuda_compat13')}, job=job)

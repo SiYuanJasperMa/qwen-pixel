@@ -136,6 +136,8 @@ def register_checkpoints(plan):
         if plan.get('merged_directory'):
             spec['merged_directory'] = str(Path(plan['merged_directory']) / f'r128_step{step}')
         spec.update(enforce_eager=not graphs_verified, batch_size=32 if graphs_verified else 16)
+        if suffix == '_a800':
+            spec['gpu_memory_utilization'] = .60
         specs.append(spec)
         names.add(name)
         added.append(name)
