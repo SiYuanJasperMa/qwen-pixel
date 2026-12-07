@@ -19,6 +19,7 @@ sys.path.insert(0, str(CODE))
 sys.path.insert(0, str(CODE / 'scripts'))
 sys.path.insert(0, str(CODE / 'benchmarks/five_suite_20261128'))
 from qwen4_pixel.io import configure, conversation, encode, sha, write  # noqa: E402
+from qwen4_pixel.continuous_generation import completions  # noqa: E402
 from qwen4_pixel.evaluate_benchmarks import execute, frozen_prompts  # noqa: E402
 
 PROTOCOL = 'radar_official_source_only_single_completion_8192_v1'
@@ -113,6 +114,7 @@ def generate(args):
                 'gpu_memory_utilization': args.gpu_memory_utilization,
                 'kv_cache_memory_bytes': args.kv_cache_memory_bytes,
                 'enforce_eager': args.enforce_eager, 'batch_size': args.batch_size,
+                'continuous_batching': args.continuous_batching, 'max_num_seqs': args.batch_size,
                 'script_sha256': sha(__file__), 'stage': 'generate', 'python': sys.version.split()[0],
                 'merge_receipt': json.loads((args.model / 'merge_receipt.json').read_text())}
     write(args.output / 'eval_run.json', identity)
@@ -138,8 +140,11 @@ def generate(args):
           'effective_breakable_cudagraph': getattr(compilation, 'use_breakable_cudagraph', None)})
     SYSTEM, PROMPT = frozen_prompts()
     completed, started = 0, time.time()
-    for start in range(0, len(tasks), args.batch_size):
-        group = tasks[start:start + args.batch_size]
+    first_result = None
+    total_output_tokens = 0
+    group_size = len(tasks) if args.continuous_batching else args.batch_size
+    for start in range(0, len(tasks), group_size):
+        group = tasks[start:start + group_size]
         prompts, natives, images = [], [], []
         for task in group:
             if sha(task['image']) != task['source_sha256']:
@@ -161,32 +166,55 @@ def generate(args):
                                                  'native_input_sha256': sha(task['image']),
                                                  'unexpanded_prompt_token_ids': token_ids})
             write(case / 'call_started.json', {'at': time.time(), 'calls': 1})
-        responses = engine.generate(prompts, sampling, use_tqdm=False)
-        for task, native, response in zip(group, natives, responses):
-            case = args.output / 'cases' / task['id']
-            if len(response.outputs) != 1:
-                raise ValueError('Single completion contract violated')
-            answer = response.outputs[0]
-            text = processor.tokenizer.decode(answer.token_ids, skip_special_tokens=True)
-            (case / 'visible_answer.txt').write_text(text)
-            write(case / 'raw_token_ids.json', answer.token_ids)
-            if list(response.prompt_token_ids) != native:
-                write(case / 'input_mismatch.json', {'actual': response.prompt_token_ids, 'expected': native})
-                raise ValueError('vLLM and native Qwen4 multimodal token IDs differ')
-            meta = {'input_tokens': len(native), 'output_tokens': len(answer.token_ids),
-                    'truncated': answer.finish_reason == 'length', 'finish_reason': answer.finish_reason,
-                    'backend': 'vllm'}
-            write(case / 'call_metadata.json', meta)
-            completed += 1
-        for image in images:
-            image.close()
-        write(args.output / 'generation_summary.json', {
-            'name': args.name, 'scheduled': args.expected_count, 'recorded': completed, 'statuses': {},
-            'complete': completed == args.expected_count, 'updated_at': time.time(), 'backend': 'vllm',
-            'execution_pending': True, 'quality_evaluation_complete': False,
-            'elapsed_seconds': time.time() - started})
-        print(json.dumps({'completed': completed, 'scheduled': args.expected_count,
-                          'elapsed_seconds': round(time.time() - started)}), flush=True)
+        items = list(zip(group, natives))
+        def queued(bindings):
+            at = time.time()
+            write(args.output / 'request_bindings.json', {
+                'at': at, 'requests': {rid: item[0]['id'] for rid, item in bindings.items()},
+                'max_num_seqs': args.batch_size, 'continuous_batching': True})
+            print(json.dumps({'queued': len(bindings), 'max_num_seqs': args.batch_size,
+                              'elapsed_seconds': round(at - started, 3)}), flush=True)
+        if args.continuous_batching:
+            responses = completions(engine, prompts, sampling, items, queued)
+        else:
+            outputs = engine.generate(prompts, sampling, use_tqdm=False)
+            if len(outputs) != len(items):
+                raise ValueError('vLLM returned an incomplete batch')
+            responses = zip(items, outputs)
+        try:
+            for (task, native), response in responses:
+                case = args.output / 'cases' / task['id']
+                if len(response.outputs) != 1:
+                    raise ValueError('Single completion contract violated')
+                answer = response.outputs[0]
+                text = processor.tokenizer.decode(answer.token_ids, skip_special_tokens=True)
+                (case / 'visible_answer.txt').write_text(text)
+                write(case / 'raw_token_ids.json', list(answer.token_ids))
+                if list(response.prompt_token_ids) != native:
+                    write(case / 'input_mismatch.json', {'actual': response.prompt_token_ids, 'expected': native})
+                    raise ValueError('vLLM and native Qwen4 multimodal token IDs differ')
+                elapsed = time.time() - started
+                if first_result is None:
+                    first_result = elapsed
+                meta = {'input_tokens': len(native), 'output_tokens': len(answer.token_ids),
+                        'truncated': answer.finish_reason == 'length', 'finish_reason': answer.finish_reason,
+                        'backend': 'vllm', 'request_id': response.request_id,
+                        'completed_at': time.time(), 'completion_order': completed + 1}
+                write(case / 'call_metadata.json', meta)
+                total_output_tokens += len(answer.token_ids)
+                completed += 1
+                write(args.output / 'generation_summary.json', {
+                    'name': args.name, 'scheduled': args.expected_count, 'recorded': completed, 'statuses': {},
+                    'complete': completed == args.expected_count, 'updated_at': time.time(), 'backend': 'vllm',
+                    'execution_pending': True, 'quality_evaluation_complete': False,
+                    'elapsed_seconds': time.time() - started, 'first_result_seconds': first_result,
+                    'output_tokens': total_output_tokens, 'continuous_batching': args.continuous_batching})
+                print(json.dumps({'completed': completed, 'scheduled': args.expected_count,
+                                  'elapsed_seconds': round(time.time() - started, 3),
+                                  'output_tokens': total_output_tokens}), flush=True)
+        finally:
+            for image in images:
+                image.close()
     core = getattr(getattr(engine, 'llm_engine', None), 'engine_core', None)
     shutdown = getattr(core, 'shutdown', None)
     if shutdown is not None:
@@ -233,6 +261,7 @@ def main():
     p.add_argument('--tensor-parallel', type=int, default=8)
     p.add_argument('--batch-size', type=int, default=16)
     p.add_argument('--enforce-eager', action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument('--continuous-batching', action=argparse.BooleanOptionalAction, default=False)
     p.add_argument('--max-new-tokens', type=int, default=8192)
     p.add_argument('--expected-count', type=int, default=500)
     p.add_argument('--gpu-memory-utilization', type=float, default=.90)

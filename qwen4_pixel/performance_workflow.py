@@ -56,13 +56,16 @@ def main():
     parser.add_argument('--no-launch', action='store_true')
     parser.add_argument('--hardware', choices=['h20', 'a800'], default='h20')
     parser.add_argument('--retry-init', action='store_true')
+    parser.add_argument('--continuous-batching', action='store_true')
     args = parser.parse_args()
     suffix = '' if args.hardware == 'h20' else '_a800'
-    ROOT = SFT / ('eval/performance_graph_r64' + suffix)
-    tag = 'performance_r64_graph' + suffix
+    variant = '_continuous' if args.continuous_batching else ''
+    ROOT = SFT / ('eval/performance_graph_r64' + variant + suffix)
+    tag = 'performance_r64_graph' + variant + suffix
     plan = read(args.plan)
     ready, progress = baseline_ready(plan)
-    status = {'at': time.time(), 'hardware': args.hardware, 'baseline_evaluation': progress}
+    status = {'at': time.time(), 'hardware': args.hardware, 'baseline_evaluation': progress,
+              'continuous_batching': args.continuous_batching}
     if not ready:
         status['state'] = 'waiting_for_baseline_evaluation'
     else:
@@ -90,6 +93,22 @@ def main():
                 status.update(output_tokens=tokens, elapsed_seconds=summary['elapsed_seconds'],
                               output_tokens_per_second=tokens/summary['elapsed_seconds'],
                               model_ready=read(output / 'model_ready.json'))
+                if args.continuous_batching:
+                    baseline_root = SFT / ('eval/performance_graph_r64' + suffix) / 'generation'
+                    baseline_summary = read(baseline_root / 'generation_summary.json')
+                    baseline_ready_info = read(baseline_root / 'model_ready.json')
+                    fields = ['tasks_sha256', 'model', 'tensor_parallel', 'batch_size',
+                              'max_new_tokens', 'max_model_len', 'image_max_pixels',
+                              'enforce_eager', 'gpu_memory_utilization', 'kv_cache_memory_bytes']
+                    if not all(status['model_ready'][f] == baseline_ready_info[f] for f in fields):
+                        raise ValueError('Continuous-batching comparison inputs or configuration differ')
+                    identical = sum((output / 'cases' / r['id'] / 'raw_token_ids.json').read_bytes()
+                                    == (baseline_root / 'cases' / r['id'] / 'raw_token_ids.json').read_bytes()
+                                    for r in [json.loads(l) for l in (ROOT / 'tasks.jsonl').read_text().splitlines()])
+                    status.update(same_input_comparison=True, identical_outputs=identical,
+                                  baseline_elapsed_seconds=baseline_summary['elapsed_seconds'],
+                                  elapsed_speedup=baseline_summary['elapsed_seconds']/summary['elapsed_seconds'],
+                                  first_result_seconds=summary.get('first_result_seconds'))
         elif not args.no_launch:
             job = tuple(plan['evaluation_jobs'][0 if args.hardware == 'h20' else 1])
             memory = remote('nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits',
@@ -99,25 +118,41 @@ def main():
             if memory.returncode or len(values) != 8 or min(values) < 32*1024:
                 status['state'] = 'waiting_for_free_evaluation_gpus'
             else:
-                tasks = prepare_inputs(plan)
+                if args.continuous_batching:
+                    reference = SFT / ('eval/performance_graph_r64' + suffix)
+                    reference_life = sorted(SFT.glob('lifecycle_eval_performance_r64_graph' + suffix + '_generate*.json'),
+                                            key=lambda p: p.stat().st_mtime)
+                    reference_state = read(reference_life[-1]) if reference_life else None
+                    if not reference_state or reference_state.get('status') != 'complete':
+                        raise ValueError('The reference generator must finish before its continuous comparison')
+                    ROOT.mkdir(parents=True, exist_ok=True)
+                    tasks = ROOT / 'tasks.jsonl'
+                    if not tasks.exists():
+                        tasks.write_bytes((reference / 'tasks.jsonl').read_bytes())
+                    if sha(tasks) != sha(reference / 'tasks.jsonl'):
+                        raise ValueError('Performance comparison task set changed')
+                else:
+                    tasks = prepare_inputs(plan)
                 runtime = Path(plan.get('runtime_directory', SFT / 'runtime')) / tag
                 rootfs = RUNS / 'qwen4_runtime/vllm_qwen4_image/rootfs'
                 python = RUNS / 'qwen4_runtime/vllm_image_runner_v2/python3.14'
                 argv = ['bash', str(CODE / 'configs/qwen4_standard/run_vllm_runtime.sh'), str(python), '-u',
                         str(CODE / 'qwen4_pixel/evaluate_sft_lora.py'), '--stage', 'generate',
                         '--model', str(SFT / 'eval/merged/lora_r64_step500'),
-                        '--name', 'Qwen4-r64-step500-performance-graph-' + args.hardware, '--tasks', str(tasks),
+                        '--name', 'Qwen4-r64-step500-performance-graph' + variant + '-' + args.hardware, '--tasks', str(tasks),
                         '--output', str(output), '--runtime', str(runtime), '--expected-count', '64',
                         '--batch-size', '32', '--tensor-parallel', '8', '--no-enforce-eager',
                         '--kv-cache-memory-bytes', str(8*1024**3), '--gpu-memory-utilization',
                         '.60' if args.hardware == 'a800' else '.75']
+                if args.continuous_batching:
+                    argv.append('--continuous-batching')
                 status['launch'] = launch(tag, 'generate', argv,
                                          {'QWEN_VLLM_ROOTFS': str(rootfs), 'QWEN_VLLM_RUNTIME': str(runtime),
                                           'QWEN_VLLM_COMPAT': str(SFT / 'cuda_compat13')}, job=job)
                 status['state'] = 'launch_requested'
         else:
             status['state'] = 'ready'
-    write(SFT / ('performance_workflow_status' + suffix + '.json'), status)
+    write(SFT / ('performance_workflow_status' + variant + suffix + '.json'), status)
     print(json.dumps(status, ensure_ascii=False))
 
 

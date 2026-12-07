@@ -32,6 +32,12 @@ r64-step500的早期编辑结果优于r16-step1500，是值得继续测试容量
 
 单进程`LLM(data_parallel_size>1)`在当前版本被显式拒绝；数据并行须走官方多进程/外部启动接口，不能直接把该参数塞到现有单进程代码。
 
+连续批处理对照使用同一模型与同一64例、相同32并发上限和全部输入/输出预算。通过公开`LLM.enqueue`排入队列，由`llm_engine.step`逐请求收取完成结果并即时落盘，不等待固定批次中最慢的题。逐请求校验native输入token和case绑定，保留输出差异计数；同硬件对照确实更快后才将该模式用于后续checkpoint。旧正式500题不复调。
+
+A800共享节点的初始化显存预留为0.60，H20为0.75，两者KV均为8GiB/卡。新训练输出、运行缓存和主实验合并权重存LF5，共享PLE缓存避免每个阶段重复约38GiB；原底座、源checkpoint与全部评测回复保留。
+
+FSDP2 checkpoint没有普通`adapter_config.json`，Swift泛用恢复会构造空`SwiftModel`并在Accelerate加载时触发`assign`接口错误。固定代码通过Swift的`model_prepare_hooks`重建原PEFT结构，并核对保存的rank、alpha、参数范围与checkpoint元数据；模型、优化器、scheduler和RNG仍交由原生Accelerate恢复。4→8步恢复实测通过后才开始主实验。
+
 ## 数据与网页
 
 CPU teacher数据生产持续运行，追加候选单独积累，最终审核前不进入这次冻结训练集。训练网页保留原始loss淡线，同时显示100步移动均值、最后100步与前100步的均值差。构造、生成、执行、评分、主实验训练分别显示真实状态。

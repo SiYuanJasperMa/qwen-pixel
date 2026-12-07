@@ -127,6 +127,10 @@ def register_checkpoints(plan):
         performance = read(SFT / ('performance_workflow_status' + suffix + '.json')) or {}
         graphs_verified = (performance.get('state') == 'complete'
                            and (performance.get('model_ready') or {}).get('effective_breakable_cudagraph') is True)
+        continuous = read(SFT / ('performance_workflow_status_continuous' + suffix + '.json')) or {}
+        continuous_verified = (graphs_verified and continuous.get('state') == 'complete'
+                               and continuous.get('same_input_comparison') is True
+                               and continuous.get('elapsed_speedup', 0) > 1)
         spec = {'name': name, 'label': f'Qwen4 + LoRA r128 (step {step})', 'run': plan['run'],
                 'step': step, 'alpha': 256, 'checkpoint': str(checkpoint / 'pytorch_model_fsdp_0'),
                 'source_marker': str(marker_file), 'source_marker_sha256': sha(marker_file),
@@ -135,7 +139,8 @@ def register_checkpoints(plan):
                 'kv_cache_memory_bytes': 8 * 1024 ** 3, 'primary_experiment': True}
         if plan.get('merged_directory'):
             spec['merged_directory'] = str(Path(plan['merged_directory']) / f'r128_step{step}')
-        spec.update(enforce_eager=not graphs_verified, batch_size=32 if graphs_verified else 16)
+        spec.update(enforce_eager=not graphs_verified, batch_size=32 if graphs_verified else 16,
+                    continuous_batching=continuous_verified)
         if suffix == '_a800':
             spec['gpu_memory_utilization'] = .60
         specs.append(spec)
@@ -210,6 +215,12 @@ def advance(plan, plan_path, do_launch):
             allowed_retry = (stage == 'probe' and plan.get('retry_probe_after_storage_fix')
                              and current.get('error_type') == 'DiskQuotaExceeded'
                              and len(list(SFT.glob('lifecycle_eval_primary_r128_probe*.json'))) < 2)
+            if stage == 'resume' and plan.get('retry_resume_after_structure_fix'):
+                allowed_retry = (current.get('status') == 'failed' and current.get('exit_code') == 1
+                                 and path.with_suffix('.log').is_file()
+                                 and "SwiftModel.load_state_dict() got an unexpected keyword argument 'assign'"
+                                 in path.with_suffix('.log').read_text()
+                                 and len(list(SFT.glob('lifecycle_eval_primary_r128_resume*.json'))) < 2)
             if not allowed_retry:
                 return status | {'state': stage + '_failed', 'lifecycle': str(path)}
         available, usage = gpu_ready(plan)

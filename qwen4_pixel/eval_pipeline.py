@@ -195,6 +195,8 @@ def advance(spec, code_release, do_launch=True, earlier=None):
                 '--gpu-memory-utilization', str(spec.get('gpu_memory_utilization', 0.75)),
                 '--kv-cache-memory-bytes', str(spec.get('kv_cache_memory_bytes', 8 * 1024 ** 3))]
         args.append('--enforce-eager' if spec.get('enforce_eager', True) else '--no-enforce-eager')
+        if spec.get('continuous_batching'):
+            args.append('--continuous-batching')
         # The node's loader cache holds an older CUDA 12.9 compat libcuda; stage our CUDA 13
         # compat libraries on local disk so they are always found first.
         compat = SFT / 'cuda_compat13'

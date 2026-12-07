@@ -11,6 +11,10 @@ from qwen4_pixel.io import sha, write
 from qwen4_pixel.adapter_scope import adapter_scope
 from swift.callbacks import callbacks_map
 from swift.callbacks.base import TrainerCallback
+from swift.tuner_plugin import model_prepare_hooks
+from qwen4_pixel.sft_resume import restore_fsdp_adapter_structure
+
+model_prepare_hooks['qwen_pixel_fsdp_resume'] = restore_fsdp_adapter_structure
 
 
 class MainCheckpointCallback(TrainerCallback):
