@@ -221,6 +221,12 @@ def advance(plan, plan_path, do_launch):
                                  and "SwiftModel.load_state_dict() got an unexpected keyword argument 'assign'"
                                  in path.with_suffix('.log').read_text()
                                  and len(list(SFT.glob('lifecycle_eval_primary_r128_resume*.json'))) < 2)
+            if stage == 'resume' and plan.get('retry_resume_after_manifest_path_fix'):
+                allowed_retry = allowed_retry or (
+                    current.get('status') == 'failed' and current.get('exit_code') == 1
+                    and path.with_suffix('.log').is_file()
+                    and "No such file or directory: 'main_experiment_plan.json'" in path.with_suffix('.log').read_text()
+                    and len(list(SFT.glob('lifecycle_eval_primary_r128_resume*.json'))) < 3)
             if not allowed_retry:
                 return status | {'state': stage + '_failed', 'lifecycle': str(path)}
         available, usage = gpu_ready(plan)
@@ -245,6 +251,7 @@ def main():
     parser.add_argument('--plan', type=Path, required=True)
     parser.add_argument('--no-launch', action='store_true')
     args = parser.parse_args()
+    args.plan = args.plan.resolve()
     plan = read(args.plan)
     if plan['rank'] != 128 or plan['epochs'] != 2 or plan['expected_steps'] != 5030:
         raise ValueError('Primary experiment differs from the authorized recipe')
