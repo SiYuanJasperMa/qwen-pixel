@@ -283,8 +283,8 @@ def main():
     html = re.sub(r'(<span id="dp-v6-date">)[^<]*(</span>)', lambda m: m.group(1) + date + m.group(2), html, count=1)
     producers = snap.get('producer_processes')
     workers = snap.get('configured_workers')
-    if producers and workers:
-        html = re.sub(r'CPU-only · \d+ 个进程 × \d+ 路构造并发 · 图像执行同时 \d+ 路。',
+    if producers is not None and workers is not None:
+        html = re.sub(r'CPU-only · \d+ 个(?:进程 × \d+ 路构造并发 · 图像执行同时 \d+ 路|生产进程 · 共 \d+ 路构造并发)。',
                       f'CPU-only · {producers} 个生产进程 · 共 {workers} 路构造并发。', html, count=1)
         html = re.sub(r'CPU-only · \d+ 个生产进程 · 共 \d+ 路构造并发。',
                       f'CPU-only · {producers} 个生产进程 · 共 {workers} 路构造并发。', html, count=1)
