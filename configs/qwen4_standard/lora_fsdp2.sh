@@ -19,6 +19,8 @@ export OMP_NUM_THREADS=8
 export IMAGE_MAX_TOKEN_NUM=256
 export IMAGE_MIN_TOKEN_NUM=256
 export CUDA_DEVICE_MAX_CONNECTIONS=1
+export CUDA_VISIBLE_DEVICES="${SFT_GPUS:-0,1,2,3,4,5,6,7}"
+if [ -n "${SFT_CUDA_COMPAT:-}" ]; then export LD_LIBRARY_PATH="${SFT_CUDA_COMPAT}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi
 export NGRAM_EMBEDDING_CPU_OFFLOAD=1
 mkdir -p "$MODELSCOPE_CACHE" "$HF_HOME" "$XDG_CACHE_HOME" "$TRITON_CACHE_DIR" "$TORCH_EXTENSIONS_DIR" "$TMPDIR"
 "${SFT_PYTHON}" -m torch.distributed.run --nproc_per_node=8 --master_port="${SFT_PORT:-29621}" --module swift.cli.sft \
