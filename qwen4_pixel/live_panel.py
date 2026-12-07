@@ -238,14 +238,16 @@ def main():
     radar = BASE / 'web/publish/sft-radar.png'
     if radar.is_file():
         summary = json.loads((BASE / 'web/publish/sft-radar.json').read_text())
-        rates = {m: {s: summary['cells'][s][m]['strict_success_rate'] for s in summary['benchmarks']} for m in summary.get('plotted_models', [])}
-        rows = ''.join('<tr><td>' + m + '</td>' + ''.join(
-            '<td>' + (f'{100 * rates[m][s]:.0f}%' if rates[m][s] is not None else '待完成') + '</td>' for s in summary['benchmarks']) + '</tr>'
-            for m in summary.get('plotted_models', []))
+        rates = {m: {s: summary['cells'][s][m]['strict_success_rate'] for s in summary['benchmarks']} for m in summary['models']}
+        rows = ''.join('<tr><td>' + escape(m) + '</td>' + ''.join(
+            '<td>' + (f'{100 * rates[m][s]:.0f}%' if rates[m][s] is not None
+                      else '待完成（' + str(summary['cells'][s][m]['resolved']) + '/' + str(summary['cells'][s][m]['scheduled']) + '）')
+            + '</td>' for s in summary['benchmarks']) + '</tr>' for m in summary['models'])
         head = ''.join('<th>' + s + '</th>' for s in summary['benchmarks'])
         section = ('<section id="sft-radar" style="border:1px solid var(--line);border-radius:14px;background:var(--card);padding:20px;margin:24px 0">'
                    '<h2 style="margin:0 0 6px">微调后的 Qwen4 与基线模型对比（多 benchmark 严格成功率）</h2>'
-                   '<p style="margin:0 0 10px">每套 benchmark 100 个固定官方测试样本，单次调用；虚线为原有三个模型，实线为 LoRA 微调后的 Qwen4。'
+                   '<p style="margin:0 0 10px">每套 benchmark 100 个固定测试样本，单次调用；虚线为三个基线，红蓝线为两个 SFT checkpoint。'
+                   '各轴只展示该 benchmark 全部 100 题评完后的成功率；待完成轴留空，曲线在此断开，五套全部完成后再闭合。'
                    '严格成功要求四项评分均不低于 4/5 且目标区域完整。</p>'
                    '<img src="sft-radar.png" alt="微调模型与基线模型的多 benchmark 雷达图" style="width:min(100%,820px);display:block;margin:0 auto">'
                    '<table style="border-collapse:collapse;margin-top:10px;font-size:14px"><tr><th></th>' + head + '</tr>' + rows + '</table></section>')

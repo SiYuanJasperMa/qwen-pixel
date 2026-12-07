@@ -47,7 +47,7 @@ def draw(summary, plan, out):
     import matplotlib.pyplot as plt
     import numpy as np
     benchmarks = summary['benchmarks']
-    plot = [m for m in summary['models'] if all(summary['cells'][s][m]['complete'] for s in benchmarks)]
+    plot = [m for m in summary['models'] if any(summary['cells'][s][m]['complete'] for s in benchmarks)]
     if not plot:
         return []
     angles = np.linspace(0, 2 * np.pi, len(benchmarks), endpoint=False)
@@ -63,13 +63,24 @@ def draw(summary, plan, out):
         colors[extra['name']] = EXTRA_COLORS[i % len(EXTRA_COLORS)]
     labels = {m['name']: m['label'] for m in summary['extra_models']}
     for model in plot:
-        values = [100 * summary['cells'][suite][model]['strict_success_rate'] for suite in benchmarks]
+        complete_axes = sum(summary['cells'][suite][model]['complete'] for suite in benchmarks)
+        complete = complete_axes == len(benchmarks)
+        values = [100 * summary['cells'][suite][model]['strict_success_rate']
+                  if summary['cells'][suite][model]['complete'] else np.nan for suite in benchmarks]
         values.append(values[0])
         style = {'linewidth': 2.6} if model in labels else {'linewidth': 1.8, 'linestyle': '--'}
-        axis.plot(angles, values, marker='o', label=labels.get(model, model), color=colors[model], **style)
-        axis.fill(angles, values, alpha=.07, color=colors[model])
+        label = labels.get(model, model)
+        if not complete:
+            label += f' [{complete_axes}/{len(benchmarks)} benchmarks]'
+        axis.plot(angles, values, marker='o', markersize=6 if model in labels else 4,
+                  label=label, color=colors[model], **style)
+        if complete:
+            axis.fill(angles, values, alpha=.07, color=colors[model])
     axis.set_title('Single-call image editing: strict success\n100 fixed cases per benchmark', pad=28)
     axis.legend(loc='upper right', bbox_to_anchor=(1.42, 1.14), fontsize=10)
+    if any(not all(summary['cells'][s][m]['complete'] for s in benchmarks) for m in plot):
+        figure.text(.5, .01, 'Open curves show completed benchmarks only; pending axes are omitted.',
+                    ha='center', fontsize=10, color='#555555')
     figure.tight_layout()
     out.mkdir(parents=True, exist_ok=True)
     for suffix in ['png', 'svg']:
@@ -89,6 +100,9 @@ def main():
     summary = build(plan, extras)
     plotted = draw(summary, plan, a.output)
     summary['plotted_models'] = plotted
+    summary['complete_models'] = [m for m in plotted
+                                 if all(summary['cells'][s][m]['complete'] for s in summary['benchmarks'])]
+    summary['plot_protocol'] = 'complete_axes_only_nan_gaps_no_partial_fill_v1'
     (a.output / 'sft_radar.json').write_text(json.dumps(summary, ensure_ascii=False, indent=1) + '\n')
     print(json.dumps({'plotted': plotted, 'rates': {m: {s: summary['cells'][s][m]['strict_success_rate'] for s in summary['benchmarks']}
                                                      for m in plotted}}, ensure_ascii=False))
