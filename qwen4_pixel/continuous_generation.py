@@ -7,7 +7,14 @@ def completions(engine, prompts, sampling, items, on_enqueued):
     ids = engine.enqueue(prompts, sampling, use_tqdm=False)
     if len(ids) != len(items) or len(set(ids)) != len(ids):
         raise ValueError('vLLM returned incomplete or duplicate request identities')
-    pending = dict(zip(ids, items))
+    # This pinned vLLM returns randomized internal IDs from enqueue(), but
+    # RequestOutput carries external_req_id. Read the actual engine mapping;
+    # never strip a suffix or infer IDs from output order.
+    states = engine.llm_engine.output_processor.request_states
+    external = [states[rid].external_req_id for rid in ids]
+    if any(not isinstance(rid, str) for rid in external) or len(set(external)) != len(external):
+        raise ValueError('vLLM external request identities are missing or duplicated')
+    pending = dict(zip(external, items))
     on_enqueued(dict(pending))
     while engine.llm_engine.has_unfinished_requests():
         for response in engine.llm_engine.step():

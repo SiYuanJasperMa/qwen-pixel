@@ -8,6 +8,8 @@ class Engine:
         self.ids = list(ids)
         self.outputs = list(outputs)
         self.llm_engine = self
+        self.output_processor = SimpleNamespace(request_states={rid: SimpleNamespace(external_req_id=rid)
+                                                               for rid in ids})
         self.steps = 0
 
     def enqueue(self, prompts, sampling, use_tqdm):
@@ -45,3 +47,13 @@ def test_streams_first_finished_request_without_waiting_for_straggler():
 def test_refuses_duplicate_unknown_or_missing_requests(ids, outputs):
     with pytest.raises(ValueError):
         list(completions(Engine(outputs, ids), ['p0', 'p1'], None, ['case0', 'case1'], lambda x: None))
+
+
+def test_uses_engine_mapping_when_enqueue_returns_randomized_internal_ids():
+    engine = Engine([[result('external-1')], [result('external-0')]], ids=('opaque-a', 'opaque-b'))
+    engine.output_processor.request_states['opaque-a'].external_req_id = 'external-0'
+    engine.output_processor.request_states['opaque-b'].external_req_id = 'external-1'
+    receipts = []
+    result_items = [item for item, _ in completions(engine, ['p0', 'p1'], None, ['case0', 'case1'], receipts.append)]
+    assert result_items == ['case1', 'case0']
+    assert receipts == [{'external-0': 'case0', 'external-1': 'case1'}]

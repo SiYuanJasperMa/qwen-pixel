@@ -57,6 +57,8 @@ def main():
     parser.add_argument('--hardware', choices=['h20', 'a800'], default='h20')
     parser.add_argument('--retry-init', action='store_true')
     parser.add_argument('--continuous-batching', action='store_true')
+    parser.add_argument('--retry-request-bindings', action='store_true',
+                        help='A separate training-only diagnostic attempt; archive the failed ID-binding test')
     args = parser.parse_args()
     suffix = '' if args.hardware == 'h20' else '_a800'
     variant = '_continuous' if args.continuous_batching else ''
@@ -75,6 +77,22 @@ def main():
         output = ROOT / 'generation'
         memory_error = (life and life.get('status') == 'failed' and states and args.hardware == 'a800'
                         and 'less than desired GPU memory utilization' in states[-1].with_suffix('.log').read_text())
+        binding_error = (life and life.get('status') == 'failed' and life.get('exit_code') == 1
+                         and args.continuous_batching and len(states) == 1
+                         and states[-1].with_suffix('.log').is_file()
+                         and "ValueError: Unknown or duplicate completed vLLM request"
+                         in states[-1].with_suffix('.log').read_text())
+        if binding_error and args.retry_request_bindings:
+            if list(output.glob('cases/*/call_metadata.json')):
+                raise ValueError('Do not regenerate any recorded performance completion')
+            if output.exists():
+                output.rename(ROOT / 'failed_request_binding_attempt_1')
+            write(ROOT / 'binding_fix_attempt.json', {'previous_attempt_failed': True,
+                  'previous_lifecycle': str(states[-1]),
+                  'previous_started_calls': len(list((ROOT / 'failed_request_binding_attempt_1').glob('cases/*/call_started.json'))),
+                  'previous_recorded_completions': 0, 'training_only_diagnostic': True,
+                  'formal_benchmark_replayed': False, 'code_commit': CODE.name})
+            life = None
         if (life and (life.get('status') == 'unverified_terminated' or memory_error) and args.retry_init
                 and len(states) < 3):
             if list(output.glob('cases/*/call_started.json')):

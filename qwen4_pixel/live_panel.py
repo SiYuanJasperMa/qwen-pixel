@@ -212,7 +212,8 @@ def performance_panel():
             ready = json.loads(ready_file.read_text()) if ready_file.exists() else {}
             complete = status.get('state') == 'complete'
             rows.append({'hardware': hardware, 'mode': '图模式 + 连续排队' if continuous else '图模式 + 固定批次',
-                         'state': '已完成' if complete else ('生成中' if ready else '初始化中'),
+                         'state': '已完成' if complete else ('诊断测试失败，修复中' if life.get('status') == 'failed'
+                                                          else '生成中' if ready else '初始化中'),
                          'recorded': summary.get('recorded', 0), 'expected': 64,
                          'tokens_per_second': status.get('output_tokens_per_second') if complete else None,
                          'generation_seconds': status.get('elapsed_seconds') if complete else None,
