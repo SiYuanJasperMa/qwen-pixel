@@ -37,7 +37,8 @@ fi
 # Preload the environment's cuDNN so the node's older system copy cannot be picked up.
 if [ -n "${SFT_LD_PRELOAD:-}" ]; then export LD_PRELOAD="${SFT_LD_PRELOAD}${LD_PRELOAD:+:$LD_PRELOAD}"; fi
 export USE_HUB_KERNELS=0
-export NGRAM_EMBEDDING_CPU_OFFLOAD=0
+# 1: keep the ~20.5B n-gram table on host memory and frozen (framework default); 0: train it, TP-sharded.
+export NGRAM_EMBEDDING_CPU_OFFLOAD="${SFT_NGRAM_OFFLOAD:-0}"
 mkdir -p "$MODELSCOPE_CACHE" "$HF_HOME" "$XDG_CACHE_HOME" "$TRITON_CACHE_DIR" "$TORCH_EXTENSIONS_DIR" "$TMPDIR"
 "${SFT_PYTHON}" -m torch.distributed.run --nproc_per_node=8 --master_port="${SFT_PORT:-29621}" --module swift.cli._megatron.sft \
     --model "${MODEL_DIR}" \
