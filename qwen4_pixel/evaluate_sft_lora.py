@@ -100,7 +100,7 @@ def generate(args):
     from transformers import AutoProcessor
     processor = AutoProcessor.from_pretrained(args.model, trust_remote_code=True)
     processor.image_processor.size = {'shortest_edge': 262144, 'longest_edge': 262144}
-    identity = {'name': args.name, 'backend': 'vllm', 'model': args.model, 'tasks_sha256': sha(args.tasks),
+    identity = {'name': args.name, 'backend': 'vllm', 'model': str(args.model), 'tasks_sha256': sha(args.tasks),
                 'scheduled': args.expected_count, 'case_ids': [t['id'] for t in tasks], 'outputs_per_case': 1,
                 'protocol': PROTOCOL, 'native_encoder': 'Qwen4 reference token IDs', 'reasoning_effort': 'off',
                 'no_target_input': True, 'decode_policy': 'deterministic greedy', 'temperature': 0,
