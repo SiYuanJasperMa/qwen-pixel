@@ -4,7 +4,11 @@ import json
 import shutil
 import subprocess
 import time
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from qwen4_pixel.eval_pipeline import launch
 
 RUNS = Path('/mnt/bn/embodied-lf3/masiyuan/qwen_pixel/benchmarks/five_suite_20261128/runs')
 SFT = RUNS / 'qwen4_standard_sft_20261207'
@@ -49,17 +53,17 @@ def main():
             ready.append(name)
         # The single scorer archives failed attempts before retrying transport errors.
     if ready and not a.no_launch:
-        lives = sorted(SFT.glob('lifecycle_eval_scorer*.json'), key=lambda p: p.stat().st_mtime)
+        # Detached processes on the developer tool sandbox do not provide durable
+        # ownership. Only a scorer bound to an existing Merlin Pod owns this stage.
+        lives = sorted(SFT.glob('lifecycle_eval_scorer_cpu*.json'), key=lambda p: p.stat().st_mtime)
         life = json.loads(lives[-1].read_text()) if lives else None
         if not life or life['status'] != 'running':
-            number = len(lives) + 1
-            state = SFT / f'lifecycle_eval_scorer_v{number}.json'
-            launched = subprocess.run(['env', 'CUDA_VISIBLE_DEVICES=', 'PYTHONDONTWRITEBYTECODE=1', V2EN, str(MANAGED),
-                            '--state', str(state), '--', V2EN, '-u', str(release / 'benchmark_radar/run.py'),
-                            '--plan', str(plan_path), '--role', 'scorer', '--workers', '8', '--interval', '30'],
-                           capture_output=True, text=True, timeout=60)
-            report['scorer'] = {'state': str(state), 'rc': launched.returncode,
-                                'receipt': launched.stdout[-1000:], 'error': launched.stderr[-300:]}
+            argv = [V2EN, '-u', str(release / 'benchmark_radar/run.py'), '--plan', str(plan_path),
+                    '--role', 'scorer', '--workers', '8', '--interval', '30']
+            report['scorer'] = launch('scorer', 'cpu', argv,
+                                     {'CUDA_VISIBLE_DEVICES': '', 'PYTHONDONTWRITEBYTECODE': '1',
+                                      'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1'},
+                                     job=tuple(specs[0]['job']))
         else:
             report['scorer'] = 'running'
     radar = subprocess.run([V2EN, str(release / 'benchmark_radar/sft_radar.py'), '--plan', str(plan_path),
