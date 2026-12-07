@@ -172,10 +172,11 @@ def advance(spec, code_release, do_launch=True, earlier=None):
             if check.returncode or len(free) != 8 or min(free) < required_free:
                 report['generate'] = 'waiting_for_gpu_memory'
                 return report
-        runtime = SFT / 'runtime' / f'eval_{tag}_vllm'
+        runtime = Path(spec.get('runtime_directory', SFT / 'runtime' / f'eval_{tag}_vllm'))
         ipc = f'/dev/shm/qw4-sft-{tag}'
-        for sub in ['hf', 'cache', 'cuda', 'torch_extensions', 'triton', 'vllm', 'inductor']:
-            (runtime / sub).mkdir(parents=True, exist_ok=True)
+        if not spec.get('primary_experiment'):
+            for sub in ['hf', 'cache', 'cuda', 'torch_extensions', 'triton', 'vllm', 'inductor']:
+                (runtime / sub).mkdir(parents=True, exist_ok=True)
         env = {'VLLM_RPC_BASE_PATH': ipc, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONHOME': str(ROOTFS),
                'PYTHONPATH': str(ROOTFS / 'local/lib/python3.14/dist-packages'),
                'LD_LIBRARY_PATH': str(RUNS / 'runtime/cuda_compat13/usr/local/cuda-13.0/compat'),
@@ -197,6 +198,14 @@ def advance(spec, code_release, do_launch=True, earlier=None):
         args.append('--enforce-eager' if spec.get('enforce_eager', True) else '--no-enforce-eager')
         if spec.get('continuous_batching'):
             args.append('--continuous-batching')
+        if spec.get('primary_experiment'):
+            argv = ['bash', str(Path(code_release) / 'configs/qwen4_standard/run_vllm_runtime.sh'),
+                    python, '-u', str(script), *args]
+            env = {'PYTHONDONTWRITEBYTECODE': '1', 'QWEN_VLLM_ROOTFS': str(ROOTFS.parent),
+                   'QWEN_VLLM_RUNTIME': str(runtime), 'QWEN_VLLM_COMPAT': str(SFT / 'cuda_compat13')}
+            report['generate'] = launch(tag, 'generate', argv, env, job=job)
+            report['_generate_launched'] = True
+            return report
         # The node's loader cache holds an older CUDA 12.9 compat libcuda; stage our CUDA 13
         # compat libraries on local disk so they are always found first.
         compat = SFT / 'cuda_compat13'

@@ -139,6 +139,10 @@ def register_checkpoints(plan):
                 'kv_cache_memory_bytes': 8 * 1024 ** 3, 'primary_experiment': True}
         if plan.get('merged_directory'):
             spec['merged_directory'] = str(Path(plan['merged_directory']) / f'r128_step{step}')
+        # The same architecture uses the validated hardware-specific kernel cache.
+        # PID-specific IPC remains separate in run_vllm_runtime.sh.
+        spec['runtime_directory'] = str(Path(plan.get('runtime_directory', SFT / 'runtime'))
+                                        / ('performance_r64_graph' + suffix))
         spec.update(enforce_eager=not graphs_verified, batch_size=32 if graphs_verified else 16,
                     continuous_batching=continuous_verified)
         if suffix == '_a800':

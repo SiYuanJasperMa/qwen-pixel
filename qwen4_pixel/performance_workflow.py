@@ -133,7 +133,9 @@ def main():
                         raise ValueError('Performance comparison task set changed')
                 else:
                     tasks = prepare_inputs(plan)
-                runtime = Path(plan.get('runtime_directory', SFT / 'runtime')) / tag
+                # Keep the hardware cache from the reference run, while request outputs
+                # and PID-specific IPC remain independent.
+                runtime = Path(plan.get('runtime_directory', SFT / 'runtime')) / ('performance_r64_graph' + suffix)
                 rootfs = RUNS / 'qwen4_runtime/vllm_qwen4_image/rootfs'
                 python = RUNS / 'qwen4_runtime/vllm_image_runner_v2/python3.14'
                 argv = ['bash', str(CODE / 'configs/qwen4_standard/run_vllm_runtime.sh'), str(python), '-u',

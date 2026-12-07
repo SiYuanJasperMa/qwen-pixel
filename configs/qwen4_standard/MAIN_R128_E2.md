@@ -36,6 +36,8 @@ r64-step500的早期编辑结果优于r16-step1500，是值得继续测试容量
 
 A800共享节点的初始化显存预留为0.60，H20为0.75，两者KV均为8GiB/卡。新训练输出、运行缓存和主实验合并权重存LF5，共享PLE缓存避免每个阶段重复约38GiB；原底座、源checkpoint与全部评测回复保留。
 
+后续checkpoint复用对应H20/A800图模式验证的编译与kernel缓存；每个checkpoint的原始回复、评分和生命周期仍独立。IPC按PID独立创建。固定硬件的相同架构不再为每个step新建空的Triton/CUDA缓存，减轻重复冷启动；实际收益以各次`ready_at`与生命周期开始时间核验。
+
 FSDP2 checkpoint没有普通`adapter_config.json`，Swift泛用恢复会构造空`SwiftModel`并在Accelerate加载时触发`assign`接口错误。固定代码通过Swift的`model_prepare_hooks`重建原PEFT结构，并核对保存的rank、alpha、参数范围与checkpoint元数据；模型、优化器、scheduler和RNG仍交由原生Accelerate恢复。4→8步恢复实测通过后才开始主实验。
 
 ## 数据与网页
