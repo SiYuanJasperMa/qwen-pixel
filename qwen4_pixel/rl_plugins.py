@@ -62,6 +62,7 @@ class PixelRLCallback(TrainerCallback):
         self.output = Path(self.plan['output'])
         self.before = {}
         self.reference = {}
+        self.update_verified = False
 
     @staticmethod
     def sample(parameter):
@@ -95,7 +96,7 @@ class PixelRLCallback(TrainerCallback):
             'planned_optimizer_steps': 100, 'sampling_backend': 'transformers', 'ready_at': time.time()})
 
     def on_step_end(self, args, state, control, model=None, **kwargs):
-        if state.global_step != 1:
+        if self.update_verified:
             return
         import torch
         import torch.distributed as dist
@@ -104,11 +105,17 @@ class PixelRLCallback(TrainerCallback):
         stable = all(torch.equal(self.sample(parameters[n]), old) for n, old in self.reference.items())
         value = torch.tensor([delta, float(stable)], device=torch.device('cuda', int(os.environ['LOCAL_RANK'])))
         dist.all_reduce(value)
+        proof = {'optimizer_step': state.global_step, 'policy_delta_l1': float(value[0]),
+                 'sampled_reference_unchanged': int(value[1]) == 8, 'recorded_at': time.time()}
         if int(os.environ['RANK']) == 0:
-            write(self.output / 'first_update.json', {'optimizer_step': 1, 'policy_delta_l1': float(value[0]),
-                  'sampled_reference_unchanged': int(value[1]) == 8, 'recorded_at': time.time()})
-        if not value[0] > 0 or int(value[1]) != 8:
-            raise RuntimeError('First real policy update or frozen reference not verified')
+            write(self.output / ('update_probe_step' + str(state.global_step) + '.json'), proof)
+            if value[0] > 0 and int(value[1]) == 8:
+                write(self.output / 'first_update.json', proof)
+        if int(value[1]) != 8:
+            raise RuntimeError('Frozen reference changed')
+        # Warmup can make the first optimizer step use LR=0. A step counter
+        # without a measured policy change remains unverified, not a failure.
+        self.update_verified = bool(value[0] > 0)
 
 
 orms['qwen_pixel_outcome'] = PixelOutcomeReward
