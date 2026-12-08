@@ -3,6 +3,15 @@ import os
 from types import MethodType
 
 
+def lookup_module(model):
+    """Find both the original Embedding and Swift's hidden host proxy."""
+    found = {id(module): module for name, module in model.named_modules()
+             if name.endswith('ple_embedding.ngram_embedding') and hasattr(module, 'weight')}
+    if len(found) != 1:
+        raise ValueError('Exactly one PLE lookup module required; found ' + str(len(found)))
+    return next(iter(found.values()))
+
+
 def preserve_cpu_table(embedding):
     if embedding.weight.device.type != 'cpu':
         raise ValueError('The frozen PLE lookup must already be on CPU')
@@ -40,8 +49,8 @@ def install():
     def load(self, model_dir, config, processor, model_kwargs):
         options = dict(model_kwargs, device_map='cuda:' + os.environ['LOCAL_RANK'])
         model = original_load(self, model_dir, config, processor, options)
-        embedding = qwen._qwen4_exp_single_ngram_module(model)
-        if embedding is None or embedding.weight.device.type != 'cpu':
+        embedding = lookup_module(model)
+        if embedding.weight.device.type != 'cpu':
             raise ValueError('DDP requires the frozen PLE table to remain on CPU')
         preserve_cpu_table(embedding)
         return model
@@ -51,8 +60,8 @@ def install():
 
     def prepare(cls, args, model, **kwargs):
         model = original_prepare(cls, args, model, **kwargs)
-        embedding = qwen._qwen4_exp_single_ngram_module(model)
-        if embedding is None or embedding.weight.device.type != 'cpu' or embedding.weight.requires_grad:
+        embedding = lookup_module(model)
+        if embedding.weight.device.type != 'cpu' or embedding.weight.requires_grad:
             raise ValueError('The CPU PLE lookup must be frozen')
         ignored = ignored_cpu_lookup(model, embedding)
         model._ddp_params_and_buffers_to_ignore = ignored
