@@ -376,6 +376,23 @@ def main():
                           html, count=1, flags=re.S)
         else:
             html = html.replace('<section id="radar">', performance_section + '<section id="radar">', 1)
+    from qwen4_pixel.rl_status import collect as collect_rl
+    rl_data = collect_rl(SFT)
+    if rl_data:
+        step = str(rl_data['optimizer_steps']) if rl_data['optimizer_steps'] is not None else '待首个更新'
+        reward = f'{rl_data["known_reward_mean"]:.4f}' if rl_data['known_reward_mean'] is not None else '待奖励返回'
+        rl_section = ('<section id="qwen4-rl" style="border:1px solid var(--line);border-radius:14px;background:var(--card);padding:20px;margin:24px 0">'
+                      '<h2 style="margin:0 0 8px">Qwen4 RL · 起点 SFT 4500 步</h2>'
+                      f'<p><b>{rl_data["phase_label"]}</b> · H20×8 · 已就绪 {rl_data["loaded_ranks"]}/8 ranks · optimizer {step}/100</p>'
+                      '<p>512 条已审核 source-only RFT 训练输入，每组 8 个候选；policy 与冻结 reference 均来自选定的 4500 步 checkpoint。'
+                      '当前使用 ms-swift GRPO / FSDP2 和框架原生采样，奖励在独立 CPU worker 执行。</p>'
+                      f'<p>候选请求 {rl_data["requested_candidates"]} · 已获得完整奖励 {rl_data["completed_outcomes"]} · 已知奖励均值 {reward}</p>'
+                      '<p><small>奖励：格式 0.05、执行 0.05、连续效果 0.55、严格成功 0.35；no-op 奖励为 0。服务故障保持 pending。'
+                      '只有实际参数变化和 reference 复核通过后才显示“已核验真实更新”。</small></p></section>')
+        if 'id="qwen4-rl"' in html:
+            html = re.sub(r'<section id="qwen4-rl".*?</section>', lambda m: rl_section, html, count=1, flags=re.S)
+        else:
+            html = html.replace('<section id="checkpoint-evaluation"', rl_section + '<section id="checkpoint-evaluation"', 1)
     outcome_section, outcome_data = outcome_panel()
     if outcome_section:
         if 'id="training-outcome"' in html:
@@ -429,9 +446,11 @@ def main():
         (out / 'sft-inference-speed.json').write_text(json.dumps(performance_data, ensure_ascii=False, indent=2) + '\n')
     if outcome_data is not None:
         (out / 'sft-outcome.json').write_text(json.dumps(outcome_data, ensure_ascii=False, indent=2) + '\n')
+    if rl_data is not None:
+        (out / 'qwen4-rl.json').write_text(json.dumps(rl_data, ensure_ascii=False, indent=2) + '\n')
     api = HfApi(endpoint='https://hf-mirror.com', token=token)
     info = api.upload_folder(repo_id=REPO, repo_type='space', folder_path=str(out),
-                             allow_patterns=['index.html', 'data-production-v6.json', 'sft-training.json', 'sft-evaluation.json', 'sft-inference-speed.json', 'sft-radar.png', 'sft-radar.json', 'sft-outcome.json'],
+                             allow_patterns=['index.html', 'data-production-v6.json', 'sft-training.json', 'sft-evaluation.json', 'sft-inference-speed.json', 'sft-radar.png', 'sft-radar.json', 'sft-outcome.json', 'qwen4-rl.json'],
                              commit_message='Refresh data production and combined SFT loss chart')
     checks = {}
     names = ['data-production-v6.json', 'sft-training.json', 'index.html']
@@ -441,6 +460,8 @@ def main():
         names.append('sft-inference-speed.json')
     if outcome_data is not None:
         names.append('sft-outcome.json')
+    if rl_data is not None:
+        names.append('qwen4-rl.json')
     for name in names:
         expected = (out / name).read_bytes()
         for attempt in range(6):  # the static host rebuilds asynchronously after a commit
