@@ -14,6 +14,23 @@ def preserve_cpu_table(embedding):
     embedding._apply = MethodType(preserve_cpu, embedding)
 
 
+def ignored_cpu_lookup(model, embedding):
+    allowed = {id(embedding.weight)}
+    allowed.update(id(p) for p in embedding.parameters())
+    allowed.update(id(b) for b in embedding.buffers())
+    ignored = []
+    for name, parameter in model.named_parameters():
+        if parameter.device.type != 'cpu':
+            continue
+        if id(parameter) not in allowed or parameter.requires_grad:
+            raise ValueError('Unapproved CPU parameter in DDP: ' + name)
+        ignored.append(name)
+    for name, buffer in model.named_buffers():
+        if buffer.device.type == 'cpu' and id(buffer) in allowed:
+            ignored.append(name)
+    return ignored
+
+
 def install():
     import swift.model.models.qwen as qwen
     from swift.pipelines.train.rlhf import SwiftRLHF
@@ -34,11 +51,10 @@ def install():
 
     def prepare(cls, args, model, **kwargs):
         model = original_prepare(cls, args, model, **kwargs)
-        ignored = [name for name, p in model.named_parameters() if p.device.type == 'cpu']
-        if not ignored or any('ngram_embedding.weight' not in name for name in ignored):
-            raise ValueError('Only the frozen PLE lookup may be ignored by DDP')
-        if any(p.requires_grad for name, p in model.named_parameters() if name in ignored):
+        embedding = qwen._qwen4_exp_single_ngram_module(model)
+        if embedding is None or embedding.weight.device.type != 'cpu' or embedding.weight.requires_grad:
             raise ValueError('The CPU PLE lookup must be frozen')
+        ignored = ignored_cpu_lookup(model, embedding)
         model._ddp_params_and_buffers_to_ignore = ignored
         return model
 
