@@ -77,6 +77,7 @@ export LD_LIBRARY_PATH="$LOCAL_COMPAT${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     --weight_decay 0 \
     --max_grad_norm 1 \
     --gradient_checkpointing true \
+    --gradient_checkpointing_kwargs '{"use_reentrant": false}' \
     --dynamic_sample true \
     --max_resample_times 3 \
     --padding_free false \
