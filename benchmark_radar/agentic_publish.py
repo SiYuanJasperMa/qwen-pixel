@@ -13,6 +13,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--plan', type=Path, required=True)
     parser.add_argument('--additional-plan', type=Path, action='append', default=[])
+    parser.add_argument('--focus-agentic', action='store_true')
     parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
     agentic = json.loads(args.plan.read_text())
@@ -20,6 +21,9 @@ def main():
     baseline = Path(agentic['baseline_root'])
     extras = json.loads((baseline / 'sft_models.json').read_text())
     agentic_plans = [agentic] + [json.loads(p.read_text()) for p in args.additional_plan]
+    if args.focus_agentic:
+        controls = {arm.get('baseline_model', arm.get('model', 'GPT-6.1-Sol')) for arm in agentic_plans}
+        extras = [extra for extra in extras if extra['name'] in controls]
     for arm in agentic_plans:
         extras = [extra for extra in extras if extra['name'] != arm['model_name']]
         extras.append({'name': arm['model_name'],
@@ -34,6 +38,8 @@ def main():
     summary['complete_models'] = [m for m in summary['models'] if all(summary['cells'][b][m]['complete']
                                                                    for b in summary['benchmarks'])]
     summary['plot_protocol'] = 'Same 500 cases, 100 per suite; single-call baselines vs up to3 agentic calls; pending axes omitted'
+    summary['focused_agentic_comparison'] = args.focus_agentic
+    summary['full_checkpoint_inventory'] = str(baseline / 'sft_models.json')
     protocols = {arm['model_name']: arm['protocol_id'] for arm in agentic_plans}
     summary['per_model_protocols'] = {m: protocols.get(m, plan['protocol_id']) for m in summary['models']}
     (site / 'sft_radar.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2) + '\n')
