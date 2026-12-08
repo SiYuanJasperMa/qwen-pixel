@@ -71,3 +71,17 @@ def test_radar_extra_root_requires_identical_cases_and_keeps_pending_axis_open(t
     (extra / 'inputs/tasks.jsonl').write_text(json.dumps({**task, 'instruction': 'different'}) + '\n')
     with pytest.raises(ValueError, match='identical fixed case'):
         build(plan, extras)
+
+
+def test_unavailable_last_response_keeps_known_artifact_without_adding_a_call():
+    from benchmark_radar.budget_recovery import valid_budget_fallback
+    pending = {'status': 'service_pending'}
+    call = {'logical_call': 3}
+    execution = {'status': 'passed', 'output': 'actual_edited.png'}
+    assert valid_budget_fallback(pending, call, execution, final_reply_available=False) == 'actual_edited.png'
+    with pytest.raises(ValueError):
+        valid_budget_fallback(pending, {'logical_call': 2}, execution, final_reply_available=False)
+    with pytest.raises(ValueError):
+        valid_budget_fallback(pending, call, {'status': 'unknown', 'output': None}, final_reply_available=False)
+    with pytest.raises(ValueError):
+        valid_budget_fallback(pending, call, execution, final_reply_available=True)
