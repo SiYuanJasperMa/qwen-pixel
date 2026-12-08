@@ -113,6 +113,17 @@ def test_actual_judge_uses_paced_call_and_keeps_frozen_arguments(tmp_path, monke
         assert kwargs['prompt_template'] == radar.JUDGE_PROMPT
         assert len(kwargs['extra_images']) == 1
 
+    cached = tmp_path / 'saved.raw.json'
+    radar.judge(task, str(output), plan, tmp_path, cached)
+    before = len(calls)
+    assert radar.judge(task, str(output), plan, tmp_path, cached)['image_pass'] is True
+    assert len(calls) == before
+    changed = tmp_path / 'changed.png'
+    Image.new('RGB', (2, 2), 'blue').save(changed)
+    with pytest.raises(ValueError, match='another source or output'):
+        radar.judge(task, str(changed), plan, tmp_path, cached)
+    assert len(calls) == before
+
 
 @pytest.mark.parametrize('value', [-1, float('inf'), float('nan')])
 def test_invalid_pacing_is_rejected(value):

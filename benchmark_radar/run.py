@@ -242,11 +242,18 @@ def judge(task, output, plan, root, raw_destination=None):
         result = result.resize(source.size, Image.Resampling.LANCZOS)
     temporary = root / 'runtime/judge_tmp'
     temporary.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=temporary) as directory:
-        src, dst = Path(directory) / 'source.png', Path(directory) / 'edited.png'
-        source.save(src)
-        result.save(dst)
-        raw, metadata = call(plan['judge_model'], src, task['instruction'], max_output_tokens=2048,
+    completed = read(raw_destination) if raw_destination is not None else None
+    if completed is not None:
+        if (completed.get('source_sha256') != task['source_sha256']
+                or completed.get('output_sha256') != sha(output)):
+            raise ValueError('Saved judge reply belongs to another source or output')
+        raw, metadata = completed['raw_reply'], completed['call_metadata']
+    else:
+        with tempfile.TemporaryDirectory(dir=temporary) as directory:
+            src, dst = Path(directory) / 'source.png', Path(directory) / 'edited.png'
+            source.save(src)
+            result.save(dst)
+            raw, metadata = call(plan['judge_model'], src, task['instruction'], max_output_tokens=2048,
                                    reasoning_effort='low', image_first=True,
                                    system_message='You are an impartial image-edit quality evaluator. Return JSON scores only.',
                                    prompt_template=JUDGE_PROMPT, extra_images=[('Image 2 is the edited result.', dst)])
@@ -289,7 +296,8 @@ def score_once(plan, args, tasks):
                 return
             archive = destination.parent / 'attempts' / task['id'] / str(time.time_ns())
             archive.mkdir(parents=True)
-            for previous in [destination, lock, destination.with_suffix('.raw.json')]:
+            # Keep a completed raw reply available for parsing; do not call the judge again.
+            for previous in [destination, lock]:
                 if previous.exists():
                     previous.replace(archive / previous.name)
         generation = read(args.root / 'generation' / model / 'cases' / task['id'] / 'result.json')
@@ -347,6 +355,7 @@ def main():
     parser.add_argument('--interval', type=int, default=30)
     parser.add_argument('--judge-min-interval', type=float, default=0)
     parser.add_argument('--judge-rate-limit-backoff', type=float, default=0)
+    parser.add_argument('--wait-for-lifecycle', type=Path, action='append', default=[])
     args = parser.parse_args()
     plan = read(args.plan)
     args.root = Path(plan['root'])
@@ -368,6 +377,8 @@ def main():
         from api_probe import native_call
         from qwen4_pixel.judge_pacing import JudgeRequestPacer
         JUDGE_NATIVE_CALL = JudgeRequestPacer(args.judge_min_interval, args.judge_rate_limit_backoff).wrap(native_call)
+        from qwen4_pixel.scorer_transition import wait_for_previous_scorers
+        wait_for_previous_scorers(args.wait_for_lifecycle)
         with (args.root / '.scorer.lock').open('a') as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
