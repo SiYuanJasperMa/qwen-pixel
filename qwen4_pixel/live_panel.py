@@ -272,6 +272,35 @@ def performance_panel():
     return section, {'observed_at': time.time(), 'runs': rows}
 
 
+def outcome_panel():
+    path = SFT / 'eval/training_outcome_final.json'
+    if not path.is_file():
+        return '', None
+    data = json.loads(path.read_text())
+    plan = json.loads((SFT / 'main_experiment_plan.json').read_text())
+    if (data['cases'] != 500 or data['tasks_sha256'] != plan['benchmark_tasks_sha256']
+            or data['training_data_sha256'] != plan['training_data_sha256']
+            or any(row['resolved'] != 500 for row in data['metrics'].values())):
+        raise ValueError('Final comparison does not match the frozen experiment')
+    rows = []
+    for name, label in [(data['primary'], '主实验 · 两轮最终'),
+                        ('Qwen4-LoRA-r128-step2515', '相同 r128 · 一轮结束'),
+                        ('Qwen4-35B-A3B', 'Qwen4 底座'), ('GPT-6.1-Sol', 'GPT-6.1-Sol teacher'),
+                        ('Qwen-Image-2.1', 'Qwen-Image-2.1')]:
+        metric = data['metrics'][name]
+        comparison = data['comparisons'].get(name)
+        p = '—' if comparison is None else ('&lt;0.001' if comparison['exact_mcnemar_p'] < .001
+                                           else f'{comparison["exact_mcnemar_p"]:.3f}')
+        rows.append(f'<tr><td>{label}</td><td>{metric["strict_successes"]} / 500</td>'
+                    f'<td>{metric["rate"] * 100:.1f}%</td><td>{p}</td></tr>')
+    section = ('<section id="training-outcome" style="border:1px solid var(--line);border-radius:14px;background:var(--card);padding:20px;margin:24px 0">'
+               '<h2 style="margin:0 0 8px">两轮训练的最终效果</h2>'
+               '<p>五套 benchmark 的 500 题评分全部收齐。两轮比一轮的数值提高，但配对 p=0.164，尚未确认显著提升；相对底座的提升显著。当前效果仍低于 teacher 和原生编辑模型。</p>'
+               '<table><thead><tr><th>模型</th><th>严格成功</th><th>成功率</th><th>与主实验的配对 p</th></tr></thead><tbody>'
+               + ''.join(rows) + '</tbody></table><p><small>双侧精确 McNemar 检验，比较相同 500 个 case；主实验使用事先声明的最终 5030 步 checkpoint。</small></p></section>')
+    return section, data
+
+
 def main():
     snap = json.loads((BASE / 'monitor_snapshot.json').read_text())
     framework = json.loads((BASE / 'framework_note.json').read_text())['text'] if (BASE / 'framework_note.json').exists() else ''
@@ -347,6 +376,14 @@ def main():
                           html, count=1, flags=re.S)
         else:
             html = html.replace('<section id="radar">', performance_section + '<section id="radar">', 1)
+    outcome_section, outcome_data = outcome_panel()
+    if outcome_section:
+        if 'id="training-outcome"' in html:
+            html = re.sub(r'<section id="training-outcome".*?</section>', lambda m: outcome_section,
+                          html, count=1, flags=re.S)
+        else:
+            html = html.replace('<section id="checkpoint-evaluation"',
+                                outcome_section + '<section id="checkpoint-evaluation"', 1)
     radar = BASE / 'web/publish/sft-radar.png'
     if radar.is_file():
         radar_inline = 'data:image/png;base64,' + base64.b64encode(radar.read_bytes()).decode('ascii')
@@ -390,9 +427,11 @@ def main():
         (out / 'sft-evaluation.json').write_text(json.dumps(eval_data, ensure_ascii=False, indent=2) + '\n')
     if performance_data is not None:
         (out / 'sft-inference-speed.json').write_text(json.dumps(performance_data, ensure_ascii=False, indent=2) + '\n')
+    if outcome_data is not None:
+        (out / 'sft-outcome.json').write_text(json.dumps(outcome_data, ensure_ascii=False, indent=2) + '\n')
     api = HfApi(endpoint='https://hf-mirror.com', token=token)
     info = api.upload_folder(repo_id=REPO, repo_type='space', folder_path=str(out),
-                             allow_patterns=['index.html', 'data-production-v6.json', 'sft-training.json', 'sft-evaluation.json', 'sft-inference-speed.json', 'sft-radar.png', 'sft-radar.json'],
+                             allow_patterns=['index.html', 'data-production-v6.json', 'sft-training.json', 'sft-evaluation.json', 'sft-inference-speed.json', 'sft-radar.png', 'sft-radar.json', 'sft-outcome.json'],
                              commit_message='Refresh data production and combined SFT loss chart')
     checks = {}
     names = ['data-production-v6.json', 'sft-training.json', 'index.html']
@@ -400,6 +439,8 @@ def main():
         names.append('sft-evaluation.json')
     if performance_data is not None:
         names.append('sft-inference-speed.json')
+    if outcome_data is not None:
+        names.append('sft-outcome.json')
     for name in names:
         expected = (out / name).read_bytes()
         for attempt in range(6):  # the static host rebuilds asynchronously after a commit
