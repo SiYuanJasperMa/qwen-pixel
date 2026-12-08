@@ -64,3 +64,11 @@ def test_empty_shard_and_replicated_parameter():
     assert actual.numel() == expected.numel() == 0
     actual, expected = source_slice(source, source, limit=4)
     assert torch.equal(actual, expected)
+
+
+def test_expert_tensor_reads_only_contiguous_prefix():
+    source = torch.arange(8 * 4 * 64, dtype=torch.float32).reshape(8, 4, 64)
+    parameter = Parameter(source[2:4], source.shape, 1, 4)
+    actual, expected = source_slice(parameter, source, limit=100)
+    assert actual.numel() == 100
+    assert torch.equal(actual, expected)

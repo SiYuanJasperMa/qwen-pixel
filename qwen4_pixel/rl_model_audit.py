@@ -32,11 +32,13 @@ def source_slice(parameter, tensor_slice, limit=128):
     if not local.numel():
         return local.detach().float().cpu().flatten(), torch.empty(0)
     shape = tuple(parameter.shape)
-    row_size = 1
-    for size in shape[1:]:
-        row_size *= size
-    rows = min(local.shape[0], (limit + row_size - 1) // row_size)
-    index = (slice(start, start + rows),) + (slice(None),) * (len(shape) - 1)
+    needed, tail = limit, []
+    for size in reversed(shape[1:]):
+        width = min(size, needed)
+        tail.append(slice(0, width))
+        needed = (needed + width - 1) // width
+    rows = min(local.shape[0], needed)
+    index = (slice(start, start + rows),) + tuple(reversed(tail))
     expected = tensor_slice[index].to(dtype=local.dtype).float().flatten()[:limit]
     actual = local.detach().flatten()[:limit].float().cpu()
     return actual, expected
@@ -63,16 +65,27 @@ def audit(model, plan):
                                'matches_source': matched})
     base = Path(plan['model'])
     index = json.loads((base / 'model.safetensors.index.json').read_text())['weight_map']
-    base_names = [n for n in parameters if '.self_attn.q_proj.base_layer.weight' in n]
-    base_names += [n for n in parameters if n.endswith('embed_tokens.weight') or '.norm' in n and n.endswith('.weight')]
+    base_names, unmapped = [], []
+    for name in parameters:
+        if 'lora_' in name:
+            continue
+        key = source_key(name).removeprefix('base_model.model.').replace('.base_layer.', '.')
+        if key in index:
+            base_names.append(name)
+        else:
+            unmapped.append({'name': name, 'source_key': key})
     if not base_names or not language:
         raise ValueError('Base or policy tensor audit scope missing')
     for name in base_names:
         key = source_key(name).removeprefix('base_model.model.').replace('.base_layer.', '.')
         with safe_open(str(base / index[key]), framework='pt', device='cpu') as source:
-            actual, expected = source_slice(parameters[name], source.get_slice(key))
+            if parameters[name].ndim == 0:
+                actual = parameters[name].detach().cpu().reshape(-1)
+                expected = source.get_tensor(key).to(actual.dtype).reshape(-1)
+            else:
+                actual, expected = source_slice(parameters[name], source.get_slice(key))
         checks.append({'name': name, 'source_key': key, 'elements': actual.numel(),
                        'matches_source': torch.equal(actual, expected)})
-    result = {'source_step': plan['source_step'], 'checks': checks,
+    result = {'source_step': plan['source_step'], 'checks': checks, 'unmapped_base_parameters': unmapped,
               'all_sampled_tensors_match': all(c['matches_source'] for c in checks)}
     return result

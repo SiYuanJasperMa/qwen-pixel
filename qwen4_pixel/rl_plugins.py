@@ -92,6 +92,17 @@ class PixelRLCallback(TrainerCallback):
         write(self.output / ('source_tensor_audit_rank' + os.environ['RANK'] + '.json'), loaded)
         if not loaded['all_sampled_tensors_match']:
             raise ValueError('Live base/policy/reference tensors differ from source files')
+        if self.plan.get('explicit_generation_unshard'):
+            from torch.distributed.fsdp import FSDPModule
+            original_generate = model.generate
+
+            def generate_with_full_parameters(*args, **kwargs):
+                for module in model.modules():
+                    if isinstance(module, FSDPModule):
+                        module.unshard(async_op=False)
+                return original_generate(*args, **kwargs)
+
+            model.generate = generate_with_full_parameters
         if self.plan.get('native_preflight'):
             self.preflight(model)
         eligible = [n for n in trainable if '.lora_B.' in n]
