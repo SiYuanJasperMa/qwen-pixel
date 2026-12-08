@@ -16,6 +16,8 @@ def main():
     parser.add_argument('--output', required=True)
     parser.add_argument('--max-new-tokens', type=int, default=32)
     parser.add_argument('--gpu-count', type=int, choices=(1, 2), default=1)
+    parser.add_argument('--task-id')
+    parser.add_argument('--cache-only', action='store_true')
     args = parser.parse_args()
     plan = json.loads(Path(args.plan).read_text())
     if not 1 <= args.max_new_tokens <= 64:
@@ -34,7 +36,8 @@ def main():
     model = PeftModel.from_pretrained(model, plan['adapter'], is_trainable=False)
     model.eval().requires_grad_(False)
     processor.image_processor.size = {'shortest_edge': 262144, 'longest_edge': 262144}
-    raw = json.loads(Path(plan['data']).read_text().splitlines()[0])
+    rows = [json.loads(line) for line in Path(plan['data']).read_text().splitlines()]
+    raw = next(row for row in rows if json.loads(row['solution'])['id'] == args.task_id) if args.task_id else rows[0]
     task = json.loads(raw['solution'])
     assert task['split'] == 'train' and task['no_target_input'] is True
     content = raw['messages'][1]['content']
@@ -50,16 +53,17 @@ def main():
               'ngram_embedding_cpu_offload': os.environ.get('NGRAM_EMBEDDING_CPU_OFFLOAD') == '1',
               'decode': 'greedy', 'input_tokens': inputs['input_ids'].shape[1],
               'max_new_tokens': args.max_new_tokens, 'load_seconds': loaded - started, 'runs': []}
-    for experts in ('grouped_mm', 'eager'):
+    for experts in ('eager', 'grouped_mm'):
         model.get_base_model().set_experts_implementation(experts)
-        for use_cache in (True, False):
+        actual = getattr(model.get_base_model().config.text_config, '_experts_implementation', None)
+        for use_cache in ((True,) if args.cache_only else (True, False)):
             before = time.monotonic()
             with torch.inference_mode(), torch.autocast('cuda', dtype=torch.bfloat16):
                 generated = model.generate(**inputs, do_sample=False, use_cache=use_cache,
                                            max_new_tokens=args.max_new_tokens)
             tokens = generated[0, inputs['input_ids'].shape[1]:].tolist()
             text = processor.tokenizer.decode(tokens, skip_special_tokens=False)
-            result['runs'].append({'experts': experts, 'use_cache': use_cache,
+            result['runs'].append({'experts': experts, 'actual_experts': actual, 'use_cache': use_cache,
                                    'output_tokens': len(tokens), 'text': text,
                                    'decode_seconds': time.monotonic() - before})
             result['cuda_peak_gib'] = torch.cuda.max_memory_allocated() / 1024 ** 3
