@@ -1,0 +1,107 @@
+"""Native ms-swift GRPO reward plugin; only complete CPU outcomes become rewards."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+CODE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CODE))
+from qwen4_pixel.io import write
+from swift.rewards import ORM, orms
+from swift.callbacks import callbacks_map
+from swift.callbacks.base import TrainerCallback
+
+
+class PixelOutcomeReward(ORM):
+    def __init__(self, args=None, **kwargs):
+        super().__init__(args, **kwargs)
+        self.plan = json.loads(Path(os.environ['QWEN_PIXEL_RL_PLAN']).read_text())
+        self.root = Path(self.plan['queue'])
+        self.sequence = 0
+
+    def __call__(self, completions, solution, trainer_state=None, **kwargs):
+        values = []
+        for index, (completion, encoded) in enumerate(zip(completions, solution)):
+            if not isinstance(completion, str):
+                raise ValueError('Unexpected completion representation; reward is unknown')
+            task = json.loads(encoded)
+            request = {'run_id': self.plan['run_name'], 'rank': int(os.environ.get('RANK', '0')),
+                       'step': trainer_state.global_step, 'sequence': self.sequence,
+                       'sample': index, 'task': task, 'completion': completion}
+            self.sequence += 1
+            key = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+            request['key'] = key
+            path = self.root / 'requests' / (key + '.json')
+            if not path.exists():
+                write(path, request)
+            started = time.monotonic()
+            response = self.root / 'responses' / (key + '.json')
+            while True:
+                if response.is_file():
+                    result = json.loads(response.read_text())
+                    if result.get('key') != key:
+                        raise ValueError('Reward response identity differs')
+                    reward = result.get('reward')
+                    if reward is not None:
+                        if type(reward) not in (int, float) or not 0 <= reward <= 1:
+                            raise ValueError('Invalid complete reward')
+                        values.append(float(reward))
+                        break
+                if time.monotonic() - started > 7200:
+                    raise RuntimeError('CPU reward still pending; no zero reward substituted')
+                time.sleep(2)
+        return values
+
+
+class PixelRLCallback(TrainerCallback):
+    def __init__(self, args, trainer):
+        super().__init__(args, trainer)
+        self.plan = json.loads(Path(os.environ['QWEN_PIXEL_RL_PLAN']).read_text())
+        self.output = Path(self.plan['output'])
+        self.before = {}
+        self.reference = {}
+
+    @staticmethod
+    def sample(parameter):
+        value = parameter.to_local() if hasattr(parameter, 'to_local') else parameter
+        return value.detach().float().flatten()[:128].cpu().clone()
+
+    def on_train_begin(self, args, state, control, model=None, **kwargs):
+        import torch
+        parameters = dict(model.named_parameters())
+        trainable = {n: p for n, p in parameters.items() if p.requires_grad}
+        reference = {n: p for n, p in parameters.items() if '.ref_adapter.' in n}
+        if (int(os.environ.get('WORLD_SIZE', '0')) != 8 or state.max_steps != 100
+                or not trainable or any('lora_' not in n for n in trainable)
+                or not reference or any(p.requires_grad for p in reference.values())):
+            raise ValueError('Eight-rank LoRA policy and frozen SFT reference required')
+        chosen = [n for n in trainable if '.lora_B.' in n][:8]
+        self.before = {n: self.sample(parameters[n]) for n in chosen}
+        self.reference = {n: self.sample(p) for n, p in list(reference.items())[:8]}
+        write(self.output / ('model_ready_rank' + os.environ['RANK'] + '.json'), {
+            'source_step': 4500, 'method': 'qwen4_lora_grpo', 'world_size': 8,
+            'policy_trainable_parameters': sum(p.numel() for p in trainable.values()),
+            'reference_adapter_frozen': True, 'device': torch.cuda.get_device_name(),
+            'planned_optimizer_steps': 100, 'sampling_backend': 'transformers', 'ready_at': time.time()})
+
+    def on_step_end(self, args, state, control, model=None, **kwargs):
+        if state.global_step != 1:
+            return
+        import torch
+        import torch.distributed as dist
+        parameters = dict(model.named_parameters())
+        delta = sum(float((self.sample(parameters[n]) - old).abs().sum()) for n, old in self.before.items())
+        stable = all(torch.equal(self.sample(parameters[n]), old) for n, old in self.reference.items())
+        value = torch.tensor([delta, float(stable)], device=torch.device('cuda', int(os.environ['LOCAL_RANK'])))
+        dist.all_reduce(value)
+        if int(os.environ['RANK']) == 0:
+            write(self.output / 'first_update.json', {'optimizer_step': 1, 'policy_delta_l1': float(value[0]),
+                  'sampled_reference_unchanged': int(value[1]) == 8, 'recorded_at': time.time()})
+        if not value[0] > 0 or int(value[1]) != 8:
+            raise RuntimeError('First real policy update or frozen reference not verified')
+
+
+orms['qwen_pixel_outcome'] = PixelOutcomeReward
+callbacks_map['qwen_pixel_rl'] = PixelRLCallback
