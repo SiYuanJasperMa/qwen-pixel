@@ -20,14 +20,25 @@ def build(plan, extras):
     tasks = [json.loads(line) for line in (root / 'inputs/tasks.jsonl').read_text().splitlines() if line.strip()]
     models = list(dict.fromkeys(plan['models'] + [m['name'] for m in extras]))
     grouped = {suite: [t for t in tasks if t['benchmark'] == suite] for suite in benchmarks}
+    model_roots = {extra['name']: Path(extra['root']) for extra in extras if extra.get('root')}
+    for extra_root in model_roots.values():
+        if (extra_root / 'inputs/tasks.jsonl').read_bytes() != (root / 'inputs/tasks.jsonl').read_bytes():
+            raise ValueError('Every extra model must use the identical fixed case manifest')
     cells = {}
     for suite, rows in grouped.items():
         cells[suite] = {}
         for model in models:
-            scores = [read(root / 'scores' / model / (task['id'] + '.json')) for task in rows]
+            model_root = model_roots.get(model, root)
+            scores = [read(model_root / 'scores' / model / (task['id'] + '.json')) for task in rows]
             finished = [s for s in scores if s and s.get('status') in {'judged', 'method_failure'}]
             successes = sum(s.get('image_pass') is True for s in finished)
-            generations = [read(root / 'generation' / model / 'cases' / task['id'] / 'result.json') for task in rows]
+            generations = [read(model_root / 'generation' / model / 'cases' / task['id'] / 'result.json') for task in rows]
+            if model in model_roots:
+                for task, score, generation in zip(rows, scores, generations):
+                    for record in (score, generation):
+                        if record and (record.get('model') != model or any(record.get(k) != task[k]
+                                for k in ('id', 'instruction', 'source_sha256'))):
+                            raise ValueError('Extra model score or output belongs to a different case')
             complete = len(finished) == len(rows)
             cells[suite][model] = {
                 'scheduled': len(rows), 'resolved': len(finished), 'strict_successes': successes,
@@ -67,6 +78,8 @@ def draw(summary, plan, out):
     colors = dict(BASE_COLORS)
     for i, extra in enumerate(summary['extra_models']):
         colors[extra['name']] = EXTRA_COLORS[i % len(EXTRA_COLORS)]
+        if extra.get('inference_mode') == 'agentic':
+            colors[extra['name']] = '#d02670'
         if extra['name'].startswith('Qwen4-LoRA-r128-'):
             colors[extra['name']] = '#52a56e' if extra['name'].endswith('step2515') else '#087b36'
     labels = {m['name']: m['label'] for m in summary['extra_models']}
@@ -84,7 +97,9 @@ def draw(summary, plan, out):
                   label=label, color=colors[model], **style)
         if complete:
             axis.fill(angles, values, alpha=.07, color=colors[model])
-    axis.set_title('Single-call image editing: strict success\n100 fixed cases per benchmark', pad=28)
+    has_agentic = any(extra.get('inference_mode') == 'agentic' for extra in summary['extra_models'])
+    axis.set_title(('Image editing: single-call vs agentic refinement' if has_agentic else
+                   'Single-call image editing: strict success') + '\n100 fixed cases per benchmark', pad=28)
     axis.legend(loc='upper right', bbox_to_anchor=(1.42, 1.14), fontsize=10)
     if any(not all(summary['cells'][s][m]['complete'] for s in benchmarks) for m in plot):
         figure.text(.5, .01, 'Open curves show completed benchmarks only; pending axes are omitted.',
