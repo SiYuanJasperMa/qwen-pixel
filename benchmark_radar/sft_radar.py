@@ -64,7 +64,10 @@ def draw(summary, plan, out):
                if (match := re.fullmatch(r'Qwen4-LoRA-r128-step(\d+)', m))]
     if primary:
         focus = {max(primary)[1]} | {m for step, m in primary if step in {2515, 5030}}
-        plot = [m for m in plot if not m.startswith('Qwen4-LoRA-r128-') or m in focus]
+        focus.update(extra['name'].removesuffix('-Agentic-3call') for extra in summary['extra_models']
+                     if extra.get('inference_mode') == 'agentic')
+        primary_names = {m for step, m in primary}
+        plot = [m for m in plot if m not in primary_names or m in focus]
     if not plot:
         return []
     angles = np.linspace(0, 2 * np.pi, len(benchmarks), endpoint=False)
