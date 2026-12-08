@@ -13,6 +13,12 @@ from swift.rewards import ORM, orms
 from swift.callbacks import callbacks_map
 from swift.callbacks.base import TrainerCallback
 
+if os.environ.get('QWEN_PIXEL_RL_PLAN'):
+    import swift.model.models.qwen as qwen_loader
+    from qwen4_pixel.rl_loading import install_full_rank_loading
+    startup_plan = json.loads(Path(os.environ['QWEN_PIXEL_RL_PLAN']).read_text())
+    install_full_rank_loading(qwen_loader, startup_plan.get('fsdp_config', {}))
+
 
 class PixelOutcomeReward(ORM):
     def __init__(self, args=None, **kwargs):
