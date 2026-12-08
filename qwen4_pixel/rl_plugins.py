@@ -18,6 +18,9 @@ if os.environ.get('QWEN_PIXEL_RL_PLAN'):
     from qwen4_pixel.rl_loading import install_full_rank_loading
     startup_plan = json.loads(Path(os.environ['QWEN_PIXEL_RL_PLAN']).read_text())
     install_full_rank_loading(qwen_loader, startup_plan.get('fsdp_config', {}))
+    if startup_plan.get('training_backend') == 'ddp':
+        from qwen4_pixel.rl_ddp import install
+        install()
 
 
 class PixelOutcomeReward(ORM):
