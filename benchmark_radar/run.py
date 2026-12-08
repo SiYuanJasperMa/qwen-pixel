@@ -16,6 +16,7 @@ BASE = CODE / 'benchmarks/five_suite_20261128'
 sys.path.insert(0, str(CODE))
 sys.path.insert(0, str(BASE))
 sys.path.insert(0, str(CODE / 'scripts'))
+JUDGE_NATIVE_CALL = None
 
 
 def read(path):
@@ -230,6 +231,7 @@ target_extent_score, target_extent_complete (boolean), pass (boolean), reason.
 
 def judge(task, output, plan, root, raw_destination=None):
     from api_probe import native_call
+    call = JUDGE_NATIVE_CALL or native_call
     from PIL import Image
     with Image.open(task['image']) as image:
         source = image.convert('RGB')
@@ -244,7 +246,7 @@ def judge(task, output, plan, root, raw_destination=None):
         src, dst = Path(directory) / 'source.png', Path(directory) / 'edited.png'
         source.save(src)
         result.save(dst)
-        raw, metadata = native_call(plan['judge_model'], src, task['instruction'], max_output_tokens=2048,
+        raw, metadata = call(plan['judge_model'], src, task['instruction'], max_output_tokens=2048,
                                    reasoning_effort='low', image_first=True,
                                    system_message='You are an impartial image-edit quality evaluator. Return JSON scores only.',
                                    prompt_template=JUDGE_PROMPT, extra_images=[('Image 2 is the edited result.', dst)])
@@ -335,6 +337,7 @@ def score_once(plan, args, tasks):
 
 
 def main():
+    global JUDGE_NATIVE_CALL
     parser = argparse.ArgumentParser()
     parser.add_argument('--plan', type=Path, required=True)
     parser.add_argument('--role', choices=['teacher', 'image', 'scorer'], required=True)
@@ -342,6 +345,8 @@ def main():
     parser.add_argument('--gpu', type=int, default=6)
     parser.add_argument('--workers', type=int, default=8)
     parser.add_argument('--interval', type=int, default=30)
+    parser.add_argument('--judge-min-interval', type=float, default=0)
+    parser.add_argument('--judge-rate-limit-backoff', type=float, default=0)
     args = parser.parse_args()
     plan = read(args.plan)
     args.root = Path(plan['root'])
@@ -360,6 +365,9 @@ def main():
     elif args.role == 'image':
         generate_image(plan, args, tasks)
     else:
+        from api_probe import native_call
+        from qwen4_pixel.judge_pacing import JudgeRequestPacer
+        JUDGE_NATIVE_CALL = JudgeRequestPacer(args.judge_min_interval, args.judge_rate_limit_backoff).wrap(native_call)
         with (args.root / '.scorer.lock').open('a') as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
