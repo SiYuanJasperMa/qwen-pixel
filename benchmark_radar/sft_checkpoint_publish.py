@@ -15,6 +15,7 @@ def main():
     baseline = RUNS / 'radar_bench500_v1'
     inventory = json.loads((baseline / 'sft_models.json').read_text())
     current_path = OUT / 'sft-evaluation.json'
+    previous_commit = json.loads((OUT.parent / 'publish_receipt.json').read_text())['commit']
     current = {row['name']:row for row in json.loads(current_path.read_text())['runs']}
     arm_root = RUNS / 'qwen4_agentic_refine3_20261209/sft4500'
     plan = json.loads((arm_root / 'plan.json').read_text())
@@ -49,8 +50,9 @@ def main():
             'threshold':outcome['threshold'], 'predeclared_final_checkpoint':outcome['primary'],
             'reference_models':{name:outcome['metrics'][name] for name in ['GPT-6.1-Sol','Qwen4-35B-A3B','Qwen-Image-2.1']},
             'source_sha256':{source.name:hashlib.sha256(source.read_bytes()).hexdigest(),
-                             current_path.name:hashlib.sha256(current_path.read_bytes()).hexdigest(),
+                             current_path.name+'@'+previous_commit:hashlib.sha256(current_path.read_bytes()).hexdigest(),
                              'agentic_summary.json':hashlib.sha256((arm_root/'summary.json').read_bytes()).hexdigest()},
+            'verification_snapshot_commit':previous_commit,
             'base_agentic':'stopped_by_user_after_5_case_canary; excluded from official results'}
     OUT.mkdir(parents=True,exist_ok=True)
     (OUT/'sft-checkpoints.json').write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n')
