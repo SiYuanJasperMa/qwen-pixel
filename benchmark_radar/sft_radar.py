@@ -79,8 +79,9 @@ def draw(summary, plan, out):
     for i, extra in enumerate(summary['extra_models']):
         colors[extra['name']] = EXTRA_COLORS[i % len(EXTRA_COLORS)]
         if extra.get('inference_mode') == 'agentic':
-            colors[extra['name']] = '#d02670'
-        if extra['name'].startswith('Qwen4-LoRA-r128-'):
+            colors[extra['name']] = ('#d02670' if extra['name'].startswith('GPT') else
+                                     '#008b8b' if 'LoRA' not in extra['name'] else '#003d1b')
+        elif extra['name'].startswith('Qwen4-LoRA-r128-'):
             colors[extra['name']] = '#52a56e' if extra['name'].endswith('step2515') else '#087b36'
     labels = {m['name']: m['label'] for m in summary['extra_models']}
     for model in plot:

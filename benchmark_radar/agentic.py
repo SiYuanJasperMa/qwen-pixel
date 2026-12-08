@@ -43,12 +43,12 @@ def baseline_code(case, record):
     return ''
 
 
-def initial_artifact(task, baseline_root, case):
-    source_case = baseline_root / 'generation' / MODEL / 'cases' / task['id']
+def initial_artifact(task, baseline_root, case, baseline_model=MODEL):
+    source_case = baseline_root / 'generation' / baseline_model / 'cases' / task['id']
     record = read(source_case / 'result.json')
-    score_path = baseline_root / 'scores' / MODEL / (task['id'] + '.json')
+    score_path = baseline_root / 'scores' / baseline_model / (task['id'] + '.json')
     score = read(score_path)
-    candidate_identity(task, record, score)
+    candidate_identity(task, record, score, expected_model=baseline_model)
     if sha(task['image']) != task['source_sha256']:
         raise ValueError('Fixed source image changed')
     code = baseline_code(source_case, record)
@@ -102,7 +102,10 @@ def run_episode(task, plan, call, encoding):
     from api_probe import audit
     from build_teacher_magicbrush_inpaint import run_code
     root = Path(plan['root'])
-    case = root / 'generation' / NAME / 'cases' / task['id']
+    model = plan.get('baseline_model', MODEL)
+    name = plan.get('model_name', NAME)
+    protocol = plan.get('protocol_id', PROTOCOL)
+    case = root / 'generation' / name / 'cases' / task['id']
     case.mkdir(parents=True, exist_ok=True)
     result_path = case / 'result.json'
     old = read(result_path)
@@ -112,7 +115,7 @@ def run_episode(task, plan, call, encoding):
         if old.get('status') != 'service_pending':
             return old
         raise Pending('A previous unresolved actor call remains; no blind replay')
-    latest_code, execution, current, provenance = initial_artifact(task, Path(plan['baseline_root']), case)
+    latest_code, execution, current, provenance = initial_artifact(task, Path(plan['baseline_root']), case, model)
     turns, end_reason = [], 'max_calls'
     for round_index in (1, 2):
         turn = case / ('turn_' + str(round_index))
@@ -141,20 +144,22 @@ def run_episode(task, plan, call, encoding):
                 started = turn / 'call_started.json'
                 if started.exists():
                     raise Pending('Started actor call lacks a complete response; no replay')
-                write(started, {'at': time.time(), 'model': MODEL, 'logical_call': round_index + 1,
+                write(started, {'at': time.time(), 'model': model, 'logical_call': round_index + 1,
                                 'prompt_sha256': hashlib.sha256(prompt.encode()).hexdigest()})
                 observation = feedback_image(task, current, turn)
                 for attempt in range(4):
                     write(turn / ('attempt_' + str(attempt) + '.json'), {'started_at': time.time()})
                     try:
-                        text, metadata = call(MODEL, Path(task['image']), task['instruction'],
+                        text, metadata = call(model, Path(task['image']), task['instruction'],
                              max_output_tokens=8192, reasoning_effort='high', system_message=SYSTEM,
                              prompt_template=prompt, extra_images=[('Image 2: current valid edited artifact on source RGB canvas.',
                              observation)] if observation else None)
-                        if metadata['native_model'] != 'gpt-6.1-sol__dev':
+                        if metadata['native_model'] != plan.get('expected_native_model', 'gpt-6.1-sol__dev'):
                             raise ValueError('Unexpected actual native actor model')
                         text_path.write_text(text)
                         write(metadata_path, metadata)
+                        if metadata['finish_reason'] == 'length':
+                            action = {'decision': 'refine', 'parse_error': 'Model response exhausted output budget'}
                         break
                     except Exception as error:
                         message = str(error)[:1000]
@@ -209,7 +214,7 @@ def run_episode(task, plan, call, encoding):
                       'execution': execution, 'current_image': current['image'] if current else None,
                       'call_metadata': read(turn / 'call_metadata.json')})
     result = {k: task[k] for k in ('id', 'benchmark', 'edit_type', 'source_group', 'source_sha256', 'instruction')}
-    result.update(model=NAME, actor_model=MODEL, protocol=PROTOCOL,
+    result.update(model=name, actor_model=model, protocol=protocol,
                   status='generated' if current else 'method_failure', model_call_complete=True,
                   image=current['image'] if current else None, turns=turns, logical_model_calls=1 + len(turns),
                   end_reason=end_reason, initial_reply_reused=True, provenance=provenance,
@@ -221,20 +226,22 @@ def run_episode(task, plan, call, encoding):
 
 def score_episode(task, plan, grader):
     root = Path(plan['root'])
-    destination = root / 'scores' / NAME / (task['id'] + '.json')
+    name = plan.get('model_name', NAME)
+    model = plan.get('baseline_model', MODEL)
+    destination = root / 'scores' / name / (task['id'] + '.json')
     existing = read(destination)
     if existing and existing.get('status') in ('judged', 'method_failure'):
         return
-    generation = read(root / 'generation' / NAME / 'cases' / task['id'] / 'result.json')
+    generation = read(root / 'generation' / name / 'cases' / task['id'] / 'result.json')
     if not generation or generation.get('status') == 'service_pending':
         return
     record = {k: task[k] for k in ('id', 'benchmark', 'edit_type', 'source_group', 'source_sha256', 'instruction')}
-    record.update(model=NAME, at=time.time(), generation_protocol=PROTOCOL)
+    record.update(model=name, at=time.time(), generation_protocol=plan.get('protocol_id', PROTOCOL))
     image = generation.get('image')
     if not image:
         write(destination, {**record, 'status': 'method_failure', 'image_pass': False})
         return
-    baseline_score_path = Path(plan['baseline_root']) / 'scores' / MODEL / (task['id'] + '.json')
+    baseline_score_path = Path(plan['baseline_root']) / 'scores' / model / (task['id'] + '.json')
     baseline_score = read(baseline_score_path)
     if baseline_score.get('output_sha256') == sha(image):
         write(destination, {**baseline_score, **record, 'status': 'judged', 'output': image,
@@ -257,15 +264,16 @@ def score_episode(task, plan, grader):
 
 def summarize(plan):
     root, baseline = Path(plan['root']), Path(plan['baseline_root'])
+    name, model = plan.get('model_name', NAME), plan.get('baseline_model', MODEL)
     tasks = [json.loads(line) for line in (root / 'inputs/tasks.jsonl').read_text().splitlines()]
     suites, all_pairs, budget_counts = {}, [], {}
     for suite in plan['benchmarks']:
         selected = [task for task in tasks if task['benchmark'] == suite]
         pairs, generated, complete = [], 0, 0
         for task in selected:
-            result = read(root / 'generation' / NAME / 'cases' / task['id'] / 'result.json')
-            score = read(root / 'scores' / NAME / (task['id'] + '.json'))
-            old = read(baseline / 'scores' / MODEL / (task['id'] + '.json'))
+            result = read(root / 'generation' / name / 'cases' / task['id'] / 'result.json')
+            score = read(root / 'scores' / name / (task['id'] + '.json'))
+            old = read(baseline / 'scores' / model / (task['id'] + '.json'))
             generated += bool(result and result.get('image'))
             if result and result.get('status') != 'service_pending':
                 complete += 1
@@ -280,7 +288,7 @@ def summarize(plan):
                        baseline_rate=sum(a for a, b in pairs) / len(selected) if len(pairs) == len(selected) else None,
                        agentic_rate=sum(b for a, b in pairs) / len(selected) if len(pairs) == len(selected) else None)
         suites[suite] = metrics
-    data = {'observed_at': time.time(), 'protocol': PROTOCOL, 'model': NAME,
+    data = {'observed_at': time.time(), 'protocol': plan.get('protocol_id', PROTOCOL), 'model': name,
             'planned_cases': len(tasks), 'completed_pairs': len(all_pairs), 'suites': suites,
             'paired': paired_metrics(all_pairs), 'model_call_counts': budget_counts,
             'all_complete': len(all_pairs) == len(tasks), 'initial_reply_reused': True,

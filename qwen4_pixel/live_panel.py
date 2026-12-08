@@ -432,6 +432,44 @@ def main():
             html = re.sub(r'<section id="agentic-refine".*?</section>', lambda m: section, html, count=1, flags=re.S)
         else:
             html = html.replace('<section id="checkpoint-evaluation"', section + '<section id="checkpoint-evaluation"', 1)
+    qwen_agentic_data = []
+    for plan_path in workflow.get('qwen_agentic_plans', []):
+        arm = json.loads(Path(plan_path).read_text())
+        summary_file = Path(arm['root']) / 'summary.json'
+        data = json.loads(summary_file.read_text()) if summary_file.is_file() else {
+            'completed_pairs': 0, 'all_complete': False, 'suites': {}}
+        qwen_agentic_data.append({'plan': arm['model_name'], 'baseline': arm['baseline_model'], 'summary': data})
+    if qwen_agentic_data:
+        tables = []
+        for arm, plan_path in zip(qwen_agentic_data, workflow['qwen_agentic_plans']):
+            plan = json.loads(Path(plan_path).read_text())
+            data = arm['summary']
+            rows = []
+            for suite in plan['benchmarks']:
+                value = data['suites'].get(suite, {})
+                complete = value.get('complete') is True
+                final = f'{value["agentic_successes"]}/100' if complete else f'待完成 {value.get("paired_cases", 0)}/100'
+                delta = f'{value["delta_pp"]:+.1f} pp' if complete else '—'
+                p = f'{value["exact_mcnemar_p"]:.4g}' if complete else '—'
+                rows.append(f'<tr><td>{escape(suite)}</td><td>{plan["baseline_successes"][suite]}/100</td>'
+                            f'<td>{final}</td><td>{delta}</td><td>{p}</td></tr>')
+            paired = data.get('paired', {})
+            conclusion = (f'单次 {paired["baseline_successes"]}/500 → agentic {paired["agentic_successes"]}/500；'
+                          f'{paired["delta_pp"]:+.1f} pp，配对 p={paired["exact_mcnemar_p"]:.4g}。'
+                          if data['all_complete'] else f'已完成最终评分 {data["completed_pairs"]}/500；完整结果待评测完成。')
+            tables.append(f'<h3>{escape(arm["baseline"])}</h3><p>{conclusion}</p><table><thead><tr>'
+                          '<th>Benchmark</th><th>单次</th><th>Agentic ≤3次</th><th>变化</th><th>配对 p</th>'
+                          '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table>')
+        section = ('<section id="qwen-agentic" style="border:1px solid var(--line);border-radius:14px;'
+                   'background:var(--card);padding:20px;margin:24px 0"><h2>Qwen：看执行结果后自主修改</h2>'
+                   '<p>与 GPT 使用同样500题、原图和工具权限。首轮复用单次输出，追加最多两轮；'
+                   '模型只看原图、自己的结果图和执行错误，自主结束或修改。目标图和裁判反馈不进入模型。'
+                   '最终取最后有效图；未完成不计为失败。图例单独注明额外调用预算。</p>'
+                   + ''.join(tables) + '</section>')
+        if 'id="qwen-agentic"' in html:
+            html = re.sub(r'<section id="qwen-agentic".*?</section>', lambda m: section, html, count=1, flags=re.S)
+        else:
+            html = html.replace('<section id="checkpoint-evaluation"', section + '<section id="checkpoint-evaluation"', 1)
     outcome_section, outcome_data = outcome_panel()
     if outcome_section:
         if 'id="training-outcome"' in html:
@@ -489,9 +527,11 @@ def main():
         (out / 'qwen4-rl.json').write_text(json.dumps(rl_data, ensure_ascii=False, indent=2) + '\n')
     if agentic_data is not None:
         (out / 'agentic-refine.json').write_text(json.dumps(agentic_data, ensure_ascii=False, indent=2) + '\n')
+    if qwen_agentic_data:
+        (out / 'qwen-agentic.json').write_text(json.dumps(qwen_agentic_data, ensure_ascii=False, indent=2) + '\n')
     api = HfApi(endpoint='https://hf-mirror.com', token=token)
     info = api.upload_folder(repo_id=REPO, repo_type='space', folder_path=str(out),
-                             allow_patterns=['index.html', 'data-production-v6.json', 'sft-training.json', 'sft-evaluation.json', 'sft-inference-speed.json', 'sft-radar.png', 'sft-radar.json', 'sft-outcome.json', 'qwen4-rl.json', 'agentic-refine.json'],
+                             allow_patterns=['index.html', 'data-production-v6.json', 'sft-training.json', 'sft-evaluation.json', 'sft-inference-speed.json', 'sft-radar.png', 'sft-radar.json', 'sft-outcome.json', 'qwen4-rl.json', 'agentic-refine.json', 'qwen-agentic.json'],
                              commit_message='Refresh data production and combined SFT loss chart')
     checks = {}
     names = ['data-production-v6.json', 'sft-training.json', 'index.html']
@@ -505,6 +545,8 @@ def main():
         names.append('qwen4-rl.json')
     if agentic_data is not None:
         names.append('agentic-refine.json')
+    if qwen_agentic_data:
+        names.append('qwen-agentic.json')
     for name in names:
         expected = (out / name).read_bytes()
         for attempt in range(6):  # the static host rebuilds asynchronously after a commit

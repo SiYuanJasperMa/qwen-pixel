@@ -74,7 +74,7 @@ def budget_tokens(prompt_template, encoding, max_output=8192):
             'reserved_output_tokens': max_output,
             'reserved_context_tokens': text_tokens + 4096 + max_output,
             'within_budget': text_tokens + 4096 + max_output <= 16384,
-            'tokenizer': 'o200k_base estimate; provider usage retained'}
+            'tokenizer': getattr(encoding, 'label', 'o200k_base estimate; provider usage retained')}
 
 
 def update_artifact(current, proposal, execution):
@@ -96,12 +96,12 @@ def source_only_helpers(code):
                 raise ValueError('save_image may write only local execution outputs')
 
 
-def candidate_identity(task, baseline, baseline_score):
+def candidate_identity(task, baseline, baseline_score, expected_model=MODEL):
     for field in ('id', 'instruction', 'source_sha256'):
         if baseline.get(field) != task[field] or baseline_score.get(field) != task[field]:
             raise ValueError('Baseline and score must match the exact fixed case: ' + field)
-    if baseline.get('model') != MODEL or baseline_score.get('model') != MODEL:
-        raise ValueError('Only the frozen GPT-6.1-Sol baseline may initialize this protocol')
+    if baseline.get('model') != expected_model or baseline_score.get('model') != expected_model:
+        raise ValueError('Only the exact frozen baseline model may initialize this protocol')
     if baseline_score.get('status') not in ('judged', 'method_failure'):
         raise ValueError('Baseline must have a resolved original score')
 
