@@ -1,4 +1,5 @@
 """Refresh the data-production panel and the combined SFT loss chart on the static page, then read back."""
+import base64
 import datetime
 import glob
 import hashlib
@@ -348,7 +349,7 @@ def main():
             html = html.replace('<section id="radar">', performance_section + '<section id="radar">', 1)
     radar = BASE / 'web/publish/sft-radar.png'
     if radar.is_file():
-        radar_revision = hashlib.sha256(radar.read_bytes()).hexdigest()[:12]
+        radar_inline = 'data:image/png;base64,' + base64.b64encode(radar.read_bytes()).decode('ascii')
         summary = json.loads((BASE / 'web/publish/sft-radar.json').read_text())
         rates = {m: {s: summary['cells'][s][m]['strict_success_rate'] for s in summary['benchmarks']} for m in summary['models']}
         rows = ''.join('<tr><td>' + escape(m) + '</td>' + ''.join(
@@ -361,7 +362,7 @@ def main():
                    '<p style="margin:0 0 10px">每套 benchmark 100 个固定测试样本，单次调用；虚线为三个基线，红蓝线为两个 SFT checkpoint。'
                    '各轴只展示该 benchmark 全部 100 题评完后的成功率；待完成轴留空，曲线在此断开，五套全部完成后再闭合。'
                    '严格成功要求四项评分均不低于 4/5 且目标区域完整。</p>'
-                   '<img src="sft-radar.png?v=' + radar_revision + '" alt="微调模型与基线模型的多 benchmark 雷达图" style="width:min(100%,820px);display:block;margin:0 auto">'
+                   '<img src="' + radar_inline + '" alt="微调模型与基线模型的多 benchmark 雷达图" style="width:min(100%,820px);display:block;margin:0 auto">'
                    '<table style="border-collapse:collapse;margin-top:10px;font-size:14px"><tr><th></th>' + head + '</tr>' + rows + '</table></section>')
         if 'id="sft-radar"' in html:
             html = re.sub(r'<section id="sft-radar".*?</section>', lambda m: section, html, count=1, flags=re.S)
