@@ -12,7 +12,8 @@ for path in (CODE, CODE / 'scripts', CODE / 'rl', CODE / 'benchmarks/five_suite_
     sys.path.insert(0, str(path))
 from qwen4_pixel.io import write, sha
 from qwen4_pixel.judge_pacing import JudgeRequestPacer
-from full_grpo_protocol import validate_edit_program, confirmed_program_failure, outcome_reward
+from full_grpo_protocol import (validate_edit_program, confirmed_program_failure, outcome_reward,
+                                reclassified_pending_failure)
 
 
 def main():
@@ -43,10 +44,17 @@ def main():
             previous = json.loads(destination.read_text()) if destination.exists() else {}
             if previous.get('reward') is not None:
                 continue
-            if previous and (not previous.get('rate_rejection') or time.time() - previous['at'] < 30):
+            saved = output / key / 'execution.json'
+            cached_execution = json.loads(saved.read_text()) if saved.exists() else {}
+            recovered_failure = reclassified_pending_failure(previous, cached_execution)
+            if previous and not recovered_failure and (not previous.get('rate_rejection') or time.time() - previous['at'] < 30):
                 continue
             folder = output / key
             folder.mkdir(parents=True, exist_ok=True)
+            if recovered_failure:
+                write(folder / ('pending-reclassification-' + str(time.time_ns()) + '.json'),
+                      {'previous_response': previous, 'execution_sha256': sha(saved),
+                       'classifier_commit': CODE.name, 'reason': 'Confirmed program exception in cached execution'})
             if sha(task['image']) != task['source_sha256']:
                 raise ValueError('Training source changed')
             code, format_pass, failure, judge, no_op = '', False, False, None, False
@@ -54,7 +62,7 @@ def main():
             if saved.exists():
                 execution = json.loads(saved.read_text())
                 format_pass = execution.pop('_format_pass')
-                failure = execution.pop('_known_failure')
+                failure = execution.pop('_known_failure') or confirmed_program_failure(execution)
             else:
                 try:
                     code = validate_edit_program(api_probe.parse_answer(request['completion']))

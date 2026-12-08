@@ -37,6 +37,21 @@ def test_observed_opencv_dtype_error_is_program_failure_but_allocation_stays_unk
     assert not protocol.confirmed_program_failure({'status':'failed','error':'cv2.error: Failed to allocate memory'})
 
 
+def test_numpy_axis_error_resolves_pending_program_failure_without_reexecuting():
+    execution = {'status': 'failed', 'output': None, '_known_failure': False,
+                 'error': 'numpy.exceptions.AxisError: axis 1 is out of bounds for array of dimension 1'}
+    previous = {'status': 'execution_pending', 'reward': None}
+    assert protocol.reclassified_pending_failure(previous, execution)
+    value = protocol.outcome_reward(execution, format_pass=True,
+        confirmed_failure=protocol.confirmed_program_failure(execution))
+    assert value['reward'] == pytest.approx(.05)
+    assert value['strict_pass'] is False
+    assert execution['_known_failure'] is False
+    assert not protocol.reclassified_pending_failure({'status': 'judged', 'reward': 1.}, execution)
+    execution['error'] = 'OSError: No space left on device'
+    assert not protocol.reclassified_pending_failure(previous, execution)
+
+
 def test_observed_unbound_local_error_does_not_discard_a_resolved_rollout_group():
     execution = {'status': 'failed', 'output': None, 'error':
         'run.py, line 53, in shape\n    d.line(coords, fill=255)\n'

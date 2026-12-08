@@ -43,7 +43,13 @@ def confirmed_program_failure(execution):
         return True
     return error=='no output.png' or any(marker in error for marker in (
         'NameError:','UnboundLocalError:','TypeError:','ValueError:','AttributeError:','SyntaxError:',
-        'ZeroDivisionError:','IndexError:','KeyError:','ImportError:'))
+        'ZeroDivisionError:','IndexError:','AxisError:','KeyError:','ImportError:'))
+
+
+def reclassified_pending_failure(previous, execution):
+    """Resolve only explicit program failures; unknown execution stays pending."""
+    return (previous.get('status') == 'execution_pending' and previous.get('reward') is None
+            and confirmed_program_failure(execution))
 
 
 def outcome_reward(execution, judge=None, *, format_pass=None,
