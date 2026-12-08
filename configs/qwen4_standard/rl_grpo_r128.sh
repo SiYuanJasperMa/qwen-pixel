@@ -53,6 +53,7 @@ export LD_LIBRARY_PATH="$LOCAL_COMPAT${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     --experts_impl grouped_mm \
     --attn_impl sdpa \
     --fsdp fsdp2 \
+    --fsdp_config '{"fsdp_version":2,"reshard_after_forward":false,"cpu_ram_efficient_loading":false,"auto_wrap_policy":"TRANSFORMER_BASED_WRAP","state_dict_type":"SHARDED_STATE_DICT","activation_checkpointing":true}' \
     --use_vllm false \
     --num_generations 8 \
     --temperature 0.8 \

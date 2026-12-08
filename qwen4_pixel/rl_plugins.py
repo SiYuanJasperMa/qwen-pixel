@@ -77,6 +77,11 @@ class PixelRLCallback(TrainerCallback):
                 or not trainable or any('lora_' not in n for n in trainable)
                 or not reference or any(p.requires_grad for p in reference.values())):
             raise ValueError('Eight-rank LoRA policy and frozen SFT reference required')
+        from qwen4_pixel.rl_model_audit import audit
+        loaded = audit(model, self.plan)
+        write(self.output / ('source_tensor_audit_rank' + os.environ['RANK'] + '.json'), loaded)
+        if not loaded['all_sampled_tensors_match']:
+            raise ValueError('Live base/policy/reference tensors differ from source files')
         eligible = [n for n in trainable if '.lora_B.' in n]
         vision = [n for n in eligible if 'visual' in n or 'vision' in n][:4]
         language = [n for n in eligible if n not in vision and 'visual' not in n and 'vision' not in n][:4]
