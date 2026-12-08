@@ -27,7 +27,7 @@ def main():
     started = time.monotonic()
     model, processor = get_model_processor(
         plan['model'], torch_dtype=torch.bfloat16,
-        device_map={'': 'cuda:0'} if args.gpu_count == 1 else 'auto',
+        device_map='cuda:0' if args.gpu_count == 1 else 'auto',
         max_memory=None if args.gpu_count == 1 else {index: '45GiB' for index in range(args.gpu_count)},
         model_type='qwen4_moe', attn_impl='sdpa', experts_impl='grouped_mm',
         load_model=True, download_model=False, max_model_len=16384)
