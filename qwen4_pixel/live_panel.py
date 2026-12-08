@@ -438,12 +438,18 @@ def main():
         summary_file = Path(arm['root']) / 'summary.json'
         data = json.loads(summary_file.read_text()) if summary_file.is_file() else {
             'completed_pairs': 0, 'all_complete': False, 'suites': {}}
-        qwen_agentic_data.append({'plan': arm['model_name'], 'baseline': arm['baseline_model'], 'summary': data})
+        qwen_agentic_data.append({'plan': arm['model_name'], 'baseline': arm['baseline_model'],
+                                 'state': arm.get('evaluation_state', 'complete' if data['all_complete'] else 'pending'),
+                                 'summary': data})
     if qwen_agentic_data:
         tables = []
         for arm, plan_path in zip(qwen_agentic_data, workflow['qwen_agentic_plans']):
             plan = json.loads(Path(plan_path).read_text())
             data = arm['summary']
+            if arm['state'] == 'stopped_by_user':
+                tables.append(f'<h3>{escape(arm["baseline"])}</h3><p>已按用户要求停止。'
+                              f'仅完成 {data["completed_pairs"]} 题试运行，未启动500题完整评测；不计入正式成绩。</p>')
+                continue
             rows = []
             for suite in plan['benchmarks']:
                 value = data['suites'].get(suite, {})
@@ -460,12 +466,18 @@ def main():
             tables.append(f'<h3>{escape(arm["baseline"])}</h3><p>{conclusion}</p><table><thead><tr>'
                           '<th>Benchmark</th><th>单次</th><th>Agentic ≤3次</th><th>变化</th><th>配对 p</th>'
                           '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table>')
+        release = workflow.get('qwen_agentic_gpu_release_after_completion', {})
+        gpu_note = ('<p><b>本轮 A800×8 推理已停止，显存已释放。</b>每卡仅保留约 '
+                    + str(release['max_memory_mib']) + ' MiB 弹性 keepalive；底座评测不自动续跑。</p>'
+                    if release.get('status') == 'released_verified' else '')
         section = ('<section id="qwen-agentic" style="border:1px solid var(--line);border-radius:14px;'
                    'background:var(--card);padding:20px;margin:24px 0"><h2>Qwen：看执行结果后自主修改</h2>'
                    '<p>与 GPT 使用同样500题、原图和工具权限。首轮复用单次输出，追加最多两轮；'
                    '模型只看原图、自己的结果图和执行错误，自主结束或修改。目标图和裁判反馈不进入模型。'
                    '最终取最后有效图；未完成不计为失败。图例单独注明额外调用预算。</p>'
-                   + ''.join(tables) + '</section>')
+                   + gpu_note + ''.join(tables) + '<p><a href="sft-checkpoints.html">查看全部 SFT checkpoint 成绩</a>'
+                   ' · <a href="sft-checkpoints.json">下载完整成绩 JSON</a>'
+                   ' · <a href="sft-training.json">训练与 loss 曲线数据</a></p></section>')
         if 'id="qwen-agentic"' in html:
             html = re.sub(r'<section id="qwen-agentic".*?</section>', lambda m: section, html, count=1, flags=re.S)
         else:
@@ -531,7 +543,7 @@ def main():
         (out / 'qwen-agentic.json').write_text(json.dumps(qwen_agentic_data, ensure_ascii=False, indent=2) + '\n')
     api = HfApi(endpoint='https://hf-mirror.com', token=token)
     info = api.upload_folder(repo_id=REPO, repo_type='space', folder_path=str(out),
-                             allow_patterns=['index.html', 'data-production-v6.json', 'sft-training.json', 'sft-evaluation.json', 'sft-inference-speed.json', 'sft-radar.png', 'sft-radar.json', 'sft-outcome.json', 'qwen4-rl.json', 'agentic-refine.json', 'qwen-agentic.json'],
+                             allow_patterns=['index.html', 'data-production-v6.json', 'sft-training.json', 'sft-evaluation.json', 'sft-inference-speed.json', 'sft-radar.png', 'sft-radar.json', 'sft-outcome.json', 'qwen4-rl.json', 'agentic-refine.json', 'qwen-agentic.json', 'sft-checkpoints.html', 'sft-checkpoints.json'],
                              commit_message='Refresh data production and combined SFT loss chart')
     checks = {}
     names = ['data-production-v6.json', 'sft-training.json', 'index.html']
@@ -547,14 +559,17 @@ def main():
         names.append('agentic-refine.json')
     if qwen_agentic_data:
         names.append('qwen-agentic.json')
+    for extra in ['sft-checkpoints.html', 'sft-checkpoints.json']:
+        if (out / extra).is_file():
+            names.append(extra)
     for name in names:
         expected = (out / name).read_bytes()
         for attempt in range(6):  # the static host rebuilds asynchronously after a commit
             got = session.get(PUBLIC + '/' + name + '?ts=' + str(int(time.time() * 1000)), headers={'Cache-Control': 'no-cache'}, timeout=30)
             got.raise_for_status()
-            payload = html_payload(got.content, REPO) if name == 'index.html' else got.content
+            payload = html_payload(got.content, REPO) if name.endswith('.html') else got.content
             same = payload == expected
-            if not same and name == 'index.html':
+            if not same and name.endswith('.html'):
                 # Hosting also injects social meta tags whose wording can change; ignore them.
                 strip = lambda s: re.sub(rb'<meta (?:property="og:[^"]*"|name="twitter:[^"]*")[^>]*>', b'', s)
                 same = strip(payload) == strip(expected)
