@@ -385,7 +385,7 @@ def main():
                       '<h2 style="margin:0 0 8px">Qwen4 RL · 起点 SFT 4500 步</h2>'
                       f'<p><b>{rl_data["phase_label"]}</b> · H20×8 · 已就绪 {rl_data["loaded_ranks"]}/8 ranks · optimizer {step}/100</p>'
                       '<p>512 条已审核 source-only RFT 训练输入，每组 8 个候选；policy 与冻结 reference 均来自选定的 4500 步 checkpoint。'
-                      '当前使用 ms-swift GRPO / FSDP2 和框架原生采样，奖励在独立 CPU worker 执行。</p>'
+                      f'当前使用 {escape(rl_data["framework"])} 和框架原生采样，奖励在独立 CPU worker 执行。</p>'
                       f'<p>候选请求 {rl_data["requested_candidates"]} · 已获得完整奖励 {rl_data["completed_outcomes"]} · 已知奖励均值 {reward}</p>'
                       '<p><small>奖励：格式 0.05、执行 0.05、连续效果 0.55、严格成功 0.35；no-op 奖励为 0。服务故障保持 pending。'
                       '只有实际参数变化和 reference 复核通过后才显示“已核验真实更新”。</small></p></section>')

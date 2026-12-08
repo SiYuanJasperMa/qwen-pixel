@@ -41,6 +41,7 @@ def collect(sft):
               'updating_verified': '已核验真实更新', 'failed': '进程失败，待处理', 'complete': '训练完成'}
     return {'observed_at': time.time(), 'run_name': plan['run_name'], 'source_step': plan['source_step'],
             'phase': phase, 'phase_label': labels[phase], 'gpu_count': 8, 'sampling_backend': 'Transformers native',
+            'framework': plan.get('framework', 'ms-swift GRPO FSDP2'),
             'loaded_ranks': len(ready), 'optimizer_steps': step, 'planned_steps': 100,
             'first_update_verified': verified, 'first_update': first,
             'source_only_training_rows': 512, 'group_size': 8, 'learning_rate': 1e-6, 'beta': .01,
