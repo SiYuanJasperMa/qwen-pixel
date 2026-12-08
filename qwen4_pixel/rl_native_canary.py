@@ -1,0 +1,61 @@
+"""One short, training-input-only native diagnostic; never a benchmark score."""
+import argparse
+import json
+from pathlib import Path
+import sys
+import time
+
+CODE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CODE))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--plan', required=True)
+    parser.add_argument('--output', required=True)
+    parser.add_argument('--max-new-tokens', type=int, default=32)
+    args = parser.parse_args()
+    plan = json.loads(Path(args.plan).read_text())
+    if not 1 <= args.max_new_tokens <= 64:
+        raise ValueError('This diagnostic is bounded to 64 tokens')
+    import torch
+    from peft import PeftModel
+    from swift.model import get_model_processor
+    from qwen4_pixel.io import encode, write
+    started = time.monotonic()
+    model, processor = get_model_processor(
+        plan['model'], torch_dtype=torch.bfloat16, device_map={'': 'cuda:0'},
+        model_type='qwen4_moe', attn_impl='sdpa', experts_impl='grouped_mm',
+        load_model=True, download_model=False, max_model_len=16384)
+    model = PeftModel.from_pretrained(model, plan['adapter'], is_trainable=False)
+    model.eval().requires_grad_(False)
+    processor.image_processor.size = {'shortest_edge': 262144, 'longest_edge': 262144}
+    raw = json.loads(Path(plan['data']).read_text().splitlines()[0])
+    task = json.loads(raw['solution'])
+    assert task['split'] == 'train' and task['no_target_input'] is True
+    content = raw['messages'][1]['content']
+    if not isinstance(content, str):
+        raise ValueError('Expected the preserved SFT text prompt')
+    row = {'system': raw['messages'][0]['content'], 'image': task['image'],
+           'instruction': content.replace('<image>', '').strip()}
+    inputs = encode(processor, row, max_length=16384)
+    inputs = {k: v.to('cuda:0') if hasattr(v, 'to') else v for k, v in inputs.items()}
+    loaded = time.monotonic()
+    with torch.inference_mode(), torch.autocast('cuda', dtype=torch.bfloat16):
+        generated = model.generate(**inputs, do_sample=False, use_cache=True,
+                                   max_new_tokens=args.max_new_tokens)
+    tokens = generated[0, inputs['input_ids'].shape[1]:].tolist()
+    text = processor.tokenizer.decode(tokens, skip_special_tokens=False)
+    result = {'scope': 'short native diagnostic on one RFT training input; not benchmark evaluation',
+              'source_step': 4500, 'task_id': task['id'], 'gpu_count': 1,
+              'ngram_embedding_cpu_offload': False, 'decode': 'greedy',
+              'input_tokens': inputs['input_ids'].shape[1], 'output_tokens': len(tokens),
+              'max_new_tokens': args.max_new_tokens, 'text': text,
+              'load_seconds': loaded - started, 'decode_seconds': time.monotonic() - loaded,
+              'cuda_peak_gib': torch.cuda.max_memory_allocated() / 1024 ** 3}
+    write(args.output, result)
+    print(json.dumps(result, ensure_ascii=False), flush=True)
+
+
+if __name__ == '__main__':
+    main()
