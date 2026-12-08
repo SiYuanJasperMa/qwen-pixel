@@ -64,11 +64,11 @@ def main():
                     f'<td><b>{row["strict_successes"]}/500 ({100*row["strict_rate"]:.1f}%)</b></td>'+cells+'</tr>')
     paired = agentic['paired']
     head = ''.join('<th>'+escape(suite)+'</th>' for suite in plan['benchmarks'])
-    html = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    html = ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>Qwen4 SFT 完整 checkpoint 结果</title><style>body{margin:30px auto;max-width:1500px;padding:0 20px;'
             'font-family:system-ui;background:#f5f7fb;color:#172033}a{color:#1769c2}table{width:100%;border-collapse:collapse;'
             'background:white;font-size:14px}td,th{padding:12px;text-align:left;border-bottom:1px solid #dce3ee;white-space:nowrap}'
-            'th{background:#edf2f9}.scroll{overflow:auto}p{line-height:1.7}</style><body>'
+            'th{background:#edf2f9}.scroll{overflow:auto}p{line-height:1.7}</style></head><body>'
             '<p><a href="index.html#qwen-agentic">返回进度页 / 多边形图</a> · '
             '<a href="index.html#sft-training">训练和 loss 曲线</a> · <a href="sft-checkpoints.json">下载 JSON</a></p>'
             '<h1>Qwen4 SFT：全部已完成的 checkpoint 评测</h1>'
