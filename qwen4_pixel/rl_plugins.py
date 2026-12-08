@@ -84,11 +84,16 @@ class PixelRLCallback(TrainerCallback):
                 or not trainable or any('lora_' not in n for n in trainable)
                 or not reference or any(p.requires_grad for p in reference.values())):
             raise ValueError('Eight-rank LoRA policy and frozen SFT reference required')
+        from qwen4_pixel.rl_buffers import restore
+        buffers = restore(model, self.plan)
+        write(self.output / ('native_buffer_restore_rank' + os.environ['RANK'] + '.json'), buffers)
         from qwen4_pixel.rl_model_audit import audit
         loaded = audit(model, self.plan)
         write(self.output / ('source_tensor_audit_rank' + os.environ['RANK'] + '.json'), loaded)
         if not loaded['all_sampled_tensors_match']:
             raise ValueError('Live base/policy/reference tensors differ from source files')
+        if self.plan.get('native_preflight'):
+            self.preflight(model)
         eligible = [n for n in trainable if '.lora_B.' in n]
         vision = [n for n in eligible if 'visual' in n or 'vision' in n][:4]
         language = [n for n in eligible if n not in vision and 'visual' not in n and 'vision' not in n][:4]
@@ -100,6 +105,53 @@ class PixelRLCallback(TrainerCallback):
             'policy_trainable_parameters': sum(p.numel() for p in trainable.values()),
             'reference_adapter_frozen': True, 'device': torch.cuda.get_device_name(),
             'planned_optimizer_steps': 100, 'sampling_backend': 'transformers', 'ready_at': time.time()})
+
+    def preflight(self, model):
+        import torch
+        from swift.infer_engine import InferRequest, RequestConfig
+        from transformers import AutoProcessor
+        import re
+        rows = [json.loads(line) for line in Path(self.plan['data']).read_text().splitlines()]
+        raw = next(r for r in rows if json.loads(r['solution'])['id'].startswith('sciforma_s9_751__'))
+        cpu_rng, gpu_rng = torch.get_rng_state(), torch.cuda.get_rng_state()
+        was_training = model.training
+        model.eval()
+        try:
+            processor = AutoProcessor.from_pretrained(self.plan['model'], trust_remote_code=True)
+            processor.image_processor.size = {'shortest_edge': 262144, 'longest_edge': 262144}
+            messages = [{'role': 'system', 'content': raw['messages'][0]['content']},
+                        {'role': 'user', 'content': [{'type': 'image', 'image': raw['images'][0]},
+                          {'type': 'text', 'text': raw['messages'][1]['content'].replace('<image>', '').strip()}]}]
+            inputs = processor.apply_chat_template(
+                messages, add_generation_prompt=True, tools=[], tokenize=True, return_dict=True,
+                return_tensors='pt', reasoning_effort='off', preserve_thinking=True)
+            inputs = {k: v.to(self.trainer.accelerator.device) if hasattr(v, 'to') else v for k, v in inputs.items()}
+            with torch.no_grad(), self.trainer.accelerator.autocast():
+                generated = model.generate(**inputs, do_sample=False, use_cache=True,
+                                           max_new_tokens=16, return_dict_in_generate=False)
+            native = processor.tokenizer.decode(generated[0, inputs['input_ids'].shape[1]:].tolist(),
+                                                skip_special_tokens=False)
+            with self.trainer.template.generate_context(), torch.no_grad():
+                responses = self.trainer.engine.infer(
+                    [InferRequest(messages=raw['messages'], images=raw['images'])],
+                    RequestConfig(max_tokens=16, temperature=0, top_p=1, top_k=0), use_tqdm=False)
+            text = responses[0].choices[0].message.content
+            if not isinstance(text, str):
+                text = repr(text)
+            visible = re.sub(r'^\s*<think>.*?</think>\s*', '', text, flags=re.S)
+            healthy = bool(re.match(r'^\s*\{\s*"[A-Za-z_]+"\s*:', visible))
+            proof = {'source_step': 4500, 'task_id': json.loads(raw['solution'])['id'],
+                     'text': text, 'healthy_short_prefix': healthy,
+                     'native_text': native,
+                     'active_adapters': list(model.active_adapters),
+                     'engine_is_policy': self.trainer.engine.model is model}
+            write(self.output / ('native_preflight_rank' + os.environ['RANK'] + '.json'), proof)
+            if not healthy:
+                raise ValueError('Native GRPO short preflight is malformed; no long rollout launched')
+        finally:
+            model.train(was_training)
+            torch.set_rng_state(cpu_rng)
+            torch.cuda.set_rng_state(gpu_rng)
 
     def on_step_end(self, args, state, control, model=None, **kwargs):
         if self.update_verified:

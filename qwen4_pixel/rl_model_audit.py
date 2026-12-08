@@ -47,9 +47,9 @@ def audit(model, plan):
     from safetensors import safe_open
     parameters = dict(model.named_parameters())
     adapter = Path(plan['adapter']) / 'adapter_model.safetensors'
-    names = [n for n in parameters if '.lora_B.default.' in n]
-    vision = [n for n in names if 'visual' in n][:4]
-    language = [n for n in names if 'visual' not in n][:4]
+    names = [n for n in parameters if ('.lora_A.default.' in n or '.lora_B.default.' in n)]
+    vision = [n for n in names if 'visual' in n]
+    language = [n for n in names if 'visual' not in n]
     checks = []
     with safe_open(str(adapter), framework='pt', device='cpu') as source:
         for name in vision + language:
@@ -63,8 +63,8 @@ def audit(model, plan):
                                'matches_source': matched})
     base = Path(plan['model'])
     index = json.loads((base / 'model.safetensors.index.json').read_text())['weight_map']
-    base_names = [n for n in parameters if '.self_attn.q_proj.base_layer.weight' in n][:2]
-    base_names += [n for n in parameters if n.endswith('embed_tokens.weight')][:1]
+    base_names = [n for n in parameters if '.self_attn.q_proj.base_layer.weight' in n]
+    base_names += [n for n in parameters if n.endswith('embed_tokens.weight') or '.norm' in n and n.endswith('.weight')]
     if not base_names or not language:
         raise ValueError('Base or policy tensor audit scope missing')
     for name in base_names:
