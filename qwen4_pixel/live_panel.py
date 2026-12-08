@@ -176,6 +176,9 @@ def evaluation_panel():
         images = sum(r.get('status') == 'generated' and bool(r.get('image')) for r in results)
         lives = sorted(SFT.glob('lifecycle_eval_' + spec['tag'] + '_generate_v*.json'))
         life = json.loads(lives[-1].read_text()) if lives else {}
+        merge_lives = sorted(SFT.glob('lifecycle_eval_' + spec['tag'] + '_merge_v*.json'),
+                             key=lambda p: p.stat().st_mtime)
+        merge_life = json.loads(merge_lives[-1].read_text()) if merge_lives else {}
         marker = output / 'generation_exit.json'
         done = json.loads(marker.read_text()) if marker.is_file() else {}
         generation_summary_file = output / 'generation_summary.json'
@@ -193,6 +196,13 @@ def evaluation_panel():
             stage = '生成失败，待处理'
         elif life.get('status') in ('starting', 'running'):
             stage = '生成答案' if (output / 'model_ready.json').is_file() else '引擎初始化'
+        elif merge_life.get('status') == 'failed':
+            stage = '权重准备失败，待处理'
+        elif merge_life.get('status') in ('starting', 'running'):
+            stage = ('合并权重中' if (SFT / spec['adapter'] / 'export_receipt.json').is_file()
+                     else '导出 checkpoint 中')
+        elif merge_life.get('status') == 'complete' and merge_life.get('exit_code') == 0:
+            stage = '权重准备完成，待推理'
         else:
             stage = '尚未启动'
         rows.append({'name': spec['name'], 'label': spec.get('label', spec['name']),
