@@ -4,6 +4,13 @@ import re
 from pathlib import Path
 
 
+def source_key(name):
+    name = name.removeprefix('module.')
+    for wrapper in ('_checkpoint_wrapped_module', '_fsdp_wrapped_module'):
+        name = name.replace('.' + wrapper + '.', '.')
+    return re.sub(r'\.(default|ref_adapter)\.weight$', '.weight', name)
+
+
 def source_slice(parameter, tensor_slice, limit=128):
     """Read the live rank's first rows from a source tensor, including empty shards."""
     import torch
@@ -49,7 +56,7 @@ def audit(model, plan):
             for live_name in (name, name.replace('.default.', '.ref_adapter.')):
                 if live_name not in parameters:
                     raise ValueError('Reference counterpart missing: ' + live_name)
-                key = re.sub(r'\.(default|ref_adapter)\.weight$', '.weight', live_name)
+                key = source_key(live_name)
                 actual, expected = source_slice(parameters[live_name], source.get_slice(key))
                 matched = torch.equal(actual, expected)
                 checks.append({'name': live_name, 'source_key': key, 'elements': actual.numel(),
@@ -61,7 +68,7 @@ def audit(model, plan):
     if not base_names or not language:
         raise ValueError('Base or policy tensor audit scope missing')
     for name in base_names:
-        key = name.removeprefix('base_model.model.').replace('.base_layer.', '.')
+        key = source_key(name).removeprefix('base_model.model.').replace('.base_layer.', '.')
         with safe_open(str(base / index[key]), framework='pt', device='cpu') as source:
             actual, expected = source_slice(parameters[name], source.get_slice(key))
         checks.append({'name': name, 'source_key': key, 'elements': actual.numel(),

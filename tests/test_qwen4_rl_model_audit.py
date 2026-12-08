@@ -1,6 +1,14 @@
 import torch
 
-from qwen4_pixel.rl_model_audit import source_slice
+from qwen4_pixel.rl_model_audit import source_key, source_slice
+
+
+def test_activation_checkpoint_wrapper_names_match_source_keys():
+    source = 'base_model.model.model.visual.blocks.0.attn.qkv.lora_B.weight'
+    for adapter in ('default', 'ref_adapter'):
+        live = ('base_model.model.model.visual.blocks.0._checkpoint_wrapped_module.'
+                f'attn.qkv.lora_B.{adapter}.weight')
+        assert source_key(live) == source
 
 
 class Shard:
