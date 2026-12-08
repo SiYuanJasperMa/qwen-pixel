@@ -326,6 +326,9 @@ def main():
         html = session.get('https://hf-mirror.com/spaces/' + REPO + '/resolve/a625cd79c02d6714d0c60f0a23fdcc7d2ec5fb33/index.html',
                            timeout=30).content.decode('utf-8')
     html = re.sub(r'(<span id="dp-v6-date">)[^<]*(</span>)', lambda m: m.group(1) + date + m.group(2), html, count=1)
+    if snap.get('status') == 'paused_by_user':
+        html = re.sub(r'数据构造已(?:恢复|停止) · GPT-6\.1-Sol',
+                      '数据构造已停止 · GPT-6.1-Sol', html, count=1)
     producers = snap.get('producer_processes')
     workers = snap.get('configured_workers')
     if producers is not None and workers is not None:
