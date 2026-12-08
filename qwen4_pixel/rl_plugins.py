@@ -80,6 +80,10 @@ class PixelRLCallback(TrainerCallback):
 
     def on_train_begin(self, args, state, control, model=None, **kwargs):
         import torch
+        if self.plan.get('optimizer_state_offload') == 'cpu_between_steps':
+            from qwen4_pixel.rl_optimizer import install_state_offload
+            memory = install_state_offload(self.trainer.optimizer)
+            write(self.output / ('optimizer_offload_rank' + os.environ['RANK'] + '.json'), memory)
         parameters = dict(model.named_parameters())
         trainable = {n: p for n, p in parameters.items() if p.requires_grad}
         reference = {n: p for n, p in parameters.items() if '.ref_adapter.' in n}
@@ -168,6 +172,13 @@ class PixelRLCallback(TrainerCallback):
             torch.cuda.set_rng_state(gpu_rng)
 
     def on_step_end(self, args, state, control, model=None, **kwargs):
+        if self.plan.get('optimizer_state_offload') == 'cpu_between_steps':
+            from qwen4_pixel.rl_optimizer import state_summary
+            memory = state_summary(self.trainer.optimizer)
+            write(self.output / ('optimizer_offload_rank' + os.environ['RANK'] + '.json'),
+                  {**memory, 'optimizer_step': state.global_step})
+            if not memory['installed'] or not memory['all_moments_on_cpu']:
+                raise ValueError('AdamW moments must be offloaded between steps')
         if self.update_verified:
             return
         import torch

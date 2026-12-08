@@ -73,7 +73,7 @@ export LD_LIBRARY_PATH="$LOCAL_COMPAT${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     --per_device_train_batch_size 1 \
     --gradient_accumulation_steps 1 \
     --max_steps 100 \
-    --warmup_steps 3 \
+    --warmup_steps "${RL_WARMUP_STEPS:-3}" \
     --lr_scheduler_type constant_with_warmup \
     --weight_decay 0 \
     --max_grad_norm 1 \
