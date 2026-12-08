@@ -14,6 +14,7 @@ def main():
     parser.add_argument('--plan', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--max-new-tokens', type=int, default=32)
+    parser.add_argument('--gpu-count', type=int, choices=(1, 2), default=2)
     args = parser.parse_args()
     plan = json.loads(Path(args.plan).read_text())
     if not 1 <= args.max_new_tokens <= 64:
@@ -24,7 +25,8 @@ def main():
     from qwen4_pixel.io import encode, write
     started = time.monotonic()
     model, processor = get_model_processor(
-        plan['model'], torch_dtype=torch.bfloat16, device_map={'': 'cuda:0'},
+        plan['model'], torch_dtype=torch.bfloat16, device_map='auto',
+        max_memory={index: '45GiB' for index in range(args.gpu_count)},
         model_type='qwen4_moe', attn_impl='sdpa', experts_impl='grouped_mm',
         load_model=True, download_model=False, max_model_len=16384)
     model = PeftModel.from_pretrained(model, plan['adapter'], is_trainable=False)
@@ -47,7 +49,7 @@ def main():
     tokens = generated[0, inputs['input_ids'].shape[1]:].tolist()
     text = processor.tokenizer.decode(tokens, skip_special_tokens=False)
     result = {'scope': 'short native diagnostic on one RFT training input; not benchmark evaluation',
-              'source_step': 4500, 'task_id': task['id'], 'gpu_count': 1,
+              'source_step': 4500, 'task_id': task['id'], 'gpu_count': args.gpu_count,
               'ngram_embedding_cpu_offload': False, 'decode': 'greedy',
               'input_tokens': inputs['input_ids'].shape[1], 'output_tokens': len(tokens),
               'max_new_tokens': args.max_new_tokens, 'text': text,
