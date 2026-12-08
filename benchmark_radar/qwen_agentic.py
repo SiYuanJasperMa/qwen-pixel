@@ -47,29 +47,43 @@ def main():
     if not any(model['id'] == plan['served_name'] for model in response.json()['data']):
         raise ValueError('Wrong local Qwen model is serving')
     call = QwenCall(plan)
-    lock, semaphore = threading.Lock(), threading.Semaphore(2)
+    lock = threading.Lock()
+    last_summary = [0.0]
+
+    def scored(task):
+        score_episode(task, plan, judge)
+        with lock:
+            # Scanning a shared filesystem for every completion stalls actors.
+            # Publish aggregate progress at bounded intervals instead.
+            if time.monotonic() - last_summary[0] >= 30:
+                data = summarize(plan)
+                last_summary[0] = time.monotonic()
+                print(json.dumps({'model': plan['model_name'], 'completed_pairs': data['completed_pairs'],
+                                  'all_complete': data['all_complete']}), flush=True)
 
     def one(task):
         try:
             run_episode(task, plan, call, encoding)
-            with semaphore:
-                score_episode(task, plan, judge)
         except Pending as error:
             case = root / 'generation' / plan['model_name'] / 'cases' / task['id']
             write(case / 'result.json', {**task, 'model': plan['model_name'], 'status': 'service_pending',
                  'error': str(error)[:1000], 'image': None, 'model_call_complete': False,
                  'protocol': plan['protocol_id']})
-        with lock:
-            data = summarize(plan)
-        print(json.dumps({'model': plan['model_name'], 'case': task['id'],
-                          'completed_pairs': data['completed_pairs'], 'all_complete': data['all_complete']}), flush=True)
+        print(json.dumps({'model': plan['model_name'], 'case': task['id'], 'generation_terminal': True}), flush=True)
 
     canary = [task for task in tasks if task['id'] in set(plan['canary_ids'])]
     write(root / 'model_ready.json', {'at': time.time(), 'model': plan['baseline_model'],
           'served_name': plan['served_name'], 'code_release': str(CODE), 'canary_ids': plan['canary_ids']})
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        for future in as_completed([pool.submit(one, task) for task in canary]):
+    with ThreadPoolExecutor(max_workers=plan['judge_workers']) as score_pool:
+        score_futures = []
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            futures = {pool.submit(one, task): task for task in canary}
+            for future in as_completed(futures):
+                future.result()
+                score_futures.append(score_pool.submit(scored, futures[future]))
+        for future in as_completed(score_futures):
             future.result()
+    summarize(plan)
     for task in canary:
         score = read(root / 'scores' / plan['model_name'] / (task['id'] + '.json'))
         if not score or score['status'] not in ('judged', 'method_failure'):
@@ -82,8 +96,14 @@ def main():
         raise ValueError('Independent native multimodal token verification required before full cohort')
     grouped = [[task for task in tasks if task['benchmark'] == b] for b in plan['benchmarks']]
     remaining = [group[i] for i in range(100) for group in grouped if group[i]['id'] not in set(plan['canary_ids'])]
-    with ThreadPoolExecutor(max_workers=plan['actor_workers']) as pool:
-        for future in as_completed([pool.submit(one, task) for task in remaining]):
+    with ThreadPoolExecutor(max_workers=plan['judge_workers']) as score_pool:
+        score_futures = []
+        with ThreadPoolExecutor(max_workers=plan['actor_workers']) as pool:
+            futures = {pool.submit(one, task): task for task in remaining}
+            for future in as_completed(futures):
+                future.result()
+                score_futures.append(score_pool.submit(scored, futures[future]))
+        for future in as_completed(score_futures):
             future.result()
     data = summarize(plan)
     write(root / 'finished.json', {'at': time.time(), 'summary': data})
